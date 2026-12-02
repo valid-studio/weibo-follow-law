@@ -1,7 +1,8 @@
 /**
  * Weibo Follow Law Core Engine (shared/radar_engine.js)
- * - 6-category empirical feature matrix + UID/alias matching
- * - Real-world passerby baseline calibration & saturation damping
+ * - 9-category empirical feature matrix (111 sources across Red/Yellow/Gray 3 tiers) + UID/alias matching
+ * - Real-world passerby baseline calibration, log saturation & asymmetric friendsCount damping
+ * - Objective scoring across all matched features (sharedWithViewer is UI-only)
  * - Local mutedUsers matching (UID-first + screenName fallback)
  * - IndexedDB cache wrapper (wbr_radar_cache_db) with configurable TTL
  * - JSON import/export helpers
@@ -18,20 +19,75 @@
 
   const STORAGE_KEY = "wbr_state";
   const DB_NAME = "wbr_radar_cache_db";
-  const DB_VERSION = 3;
+  const DB_VERSION = 4;
   const DB_STORE = "radar_results";
-  const ALGO_VERSION = "1.5.5";
-  const COMPATIBLE_ALGO_VERSIONS = new Set(["1.5.5"]);
-  const MODEL_SCHEMA_VERSION = 3;
+  const ALGO_VERSION = "1.6.0";
+  const COMPATIBLE_ALGO_VERSIONS = new Set(["1.6.0"]);
+  const MODEL_SCHEMA_VERSION = 4;
   const UX_MODE_VERSION = 2;
 
   const CATEGORY_META = {
-    politics: { id: "politics", label: "时政与国际话题", shortLabel: "时政", color: "#d97706" },
-    social: { id: "social", label: "情感锐评与热门大V", shortLabel: "情感", color: "#db2777" },
-    tech_acg: { id: "tech_acg", label: "科技、科普与二次元", shortLabel: "科技ACG", color: "#2563eb" },
-    stock: { id: "stock", label: "短线炒股资讯号", shortLabel: "炒股", color: "#ea580c" },
-    military: { id: "military", label: "军事与防务话题", shortLabel: "军事", color: "#4d7c0f" },
-    overseas: { id: "overseas", label: "海外猎奇与暗黑叙事", shortLabel: "猎奇", color: "#7c3aed" }
+    hard_politics: { id: "hard_politics", label: "国内时政与舆论", shortLabel: "国内时政", color: "#dc2626" },
+    geopolitics: { id: "geopolitics", label: "国际地缘与外交", shortLabel: "地缘外交", color: "#d97706" },
+    military: { id: "military", label: "军事防务与航天", shortLabel: "军武航天", color: "#4d7c0f" },
+    macro_tech_econ: { id: "macro_tech_econ", label: "宏观财经与产业", shortLabel: "财经产业", color: "#2563eb" },
+    law_civic: { id: "law_civic", label: "法治政经与调查", shortLabel: "法治调查", color: "#0891b2" },
+    history_culture: { id: "history_culture", label: "历史文史与影视", shortLabel: "文史影视", color: "#78716c" },
+    overseas_life: { id: "overseas_life", label: "海外观察与人文", shortLabel: "海外观察", color: "#7c3aed" },
+    social_commentary: { id: "social_commentary", label: "社会热点与民生", shortLabel: "社会热点", color: "#db2777" },
+    acg_game: { id: "acg_game", label: "游戏电竞与二次元", shortLabel: "游戏ACG", color: "#4f46e5" }
+  };
+
+  const LEGACY_CATEGORY_MAP = {
+    politics: ["hard_politics", "geopolitics", "law_civic", "history_culture"],
+    social: ["social_commentary"],
+    tech_acg: ["macro_tech_econ", "acg_game"],
+    military: ["military"],
+    overseas: ["overseas_life"],
+    stock: []
+  };
+
+  const CUSTOM_FEATURE_FALLBACK_MAP = {
+    politics: "hard_politics",
+    social: "social_commentary",
+    tech_acg: "macro_tech_econ",
+    military: "military",
+    overseas: "overseas_life",
+    stock: "macro_tech_econ"
+  };
+
+  const SIGNAL_TIER_META = {
+    T1: {
+      tier: "T1",
+      signalColor: "red",
+      badgeLabel: "红灯核心",
+      shortLabel: "红灯",
+      desc: "纯路人命中极低的核心强锚点源头，全额计分且免疫关注数稀释",
+      withinCategoryMultipliers: [1.0, 1.0, 0.85, 0.7],
+      dampedByFriendsCount: false
+    },
+    T2: {
+      tier: "T2",
+      signalColor: "yellow",
+      badgeLabel: "黄灯中坚",
+      shortLabel: "黄灯",
+      desc: "高区分度老牌大V与垂直中坚源头，采用温和对数饱和与轻度关注数阻尼",
+      withinCategoryMultipliers: [1.0, 0.88, 0.72, 0.58],
+      saturationC: 2.8,
+      friendsDampingAlpha: 0.1,
+      dampedByFriendsCount: true
+    },
+    T3: {
+      tier: "T3",
+      signalColor: "gray",
+      badgeLabel: "灰灯伴生",
+      shortLabel: "灰灯",
+      desc: "破圈泛媒体/高粉跨界/停更老牌源（含司马南、观察者网、玉渊谭天、食贫道、金灿荣教授等），按真实 LLR 赋低权并强封顶，单凭灰灯永不触发预警",
+      withinCategoryMultipliers: [1.0, 0.7, 0.5],
+      saturationC: 0.8,
+      friendsDampingAlpha: 0.35,
+      dampedByFriendsCount: true
+    }
   };
 
   const SENSITIVITY_PRESETS = {
@@ -39,16 +95,16 @@
       id: "loose",
       label: "宽松",
       desc: "极低打扰，仅提示高纯度多圈层共现",
-      warnThreshold: 3.9,
-      highThreshold: 5.6,
+      warnThreshold: 3.25,
+      highThreshold: 5.0,
       followScanMaxPages: 7
     },
     standard: {
       id: "standard",
       label: "标准",
-      desc: "推荐平衡（真实路人校准最优分界）",
-      warnThreshold: 3.1,
-      highThreshold: 4.7,
+      desc: "推荐平衡（1,057 样本红黄灰三层最优分界）",
+      warnThreshold: 2.85,
+      highThreshold: 4.5,
       followScanMaxPages: 9
     },
     strict: {
@@ -56,7 +112,7 @@
       label: "严格",
       desc: "广域高敏排查（拉满 200 关注上限）",
       warnThreshold: 2.5,
-      highThreshold: 4.1,
+      highThreshold: 4.0,
       followScanMaxPages: 10
     }
   };
@@ -84,7 +140,30 @@
     return `${wan}万`;
   }
 
-  function makeEntry(id, screenName, uid, category, weight = 1.0, aliases = [], aliasUids = [], note = "") {
+  function inferSignalTier(weight, rawTier = "", rawColor = "") {
+    if (rawTier === "T1" || rawTier === "T2" || rawTier === "T3") {
+      return {
+        tier: rawTier,
+        signalColor: SIGNAL_TIER_META[rawTier].signalColor
+      };
+    }
+    if (rawColor === "red") return { tier: "T1", signalColor: "red" };
+    if (rawColor === "yellow") return { tier: "T2", signalColor: "yellow" };
+    if (rawColor === "gray") return { tier: "T3", signalColor: "gray" };
+    const w = Number(weight) || 1.0;
+    if (w >= 0.95) return { tier: "T1", signalColor: "red" };
+    if (w >= 0.55) return { tier: "T2", signalColor: "yellow" };
+    return { tier: "T3", signalColor: "gray" };
+  }
+
+  function makeEntry(id, screenName, uid, category, tierOrWeight = "T1", weightOrAliases = 1.0, aliasesOrAliasUids = [], aliasUidsOrNote = [], noteOpt = "") {
+    const hasExplicitTier = typeof tierOrWeight === "string" && (tierOrWeight === "T1" || tierOrWeight === "T2" || tierOrWeight === "T3");
+    const rawWeight = hasExplicitTier ? Number(weightOrAliases) : Number(tierOrWeight);
+    const weight = Number.isFinite(rawWeight) ? rawWeight : 1.0;
+    const { tier, signalColor } = inferSignalTier(weight, hasExplicitTier ? tierOrWeight : "");
+    const aliases = hasExplicitTier ? aliasesOrAliasUids : weightOrAliases;
+    const aliasUids = hasExplicitTier ? aliasUidsOrNote : aliasesOrAliasUids;
+    const note = hasExplicitTier ? noteOpt : aliasUidsOrNote;
     return {
       id,
       screenName,
@@ -92,115 +171,133 @@
       aliases: Array.isArray(aliases) ? aliases : [],
       aliasUids: Array.isArray(aliasUids) ? aliasUids.map(String) : [],
       category,
-      weight: Number(weight) || 1.0,
-      note
+      tier,
+      signalColor,
+      weight,
+      note: typeof note === "string" ? note : ""
     };
   }
 
   const DEFAULT_FEATURE_MATRIX = [
-    // 1. 时政与地缘话题 (politics) - 43
-    makeEntry("pol_shuyu", "树语treetalk", "7942871901", "politics", 1.28),
-    makeEntry("pol_2049world", "2049年的世界", "1158166641", "politics", 1.18, [], [], "时政与政经叙事博主"),
-    makeEntry("pol_daiyuxiao", "戴雨潇Dai", "1686096655", "politics", 1.14),
-    makeEntry("pol_creamy", "Creamy蕉", "7690478167", "politics", 1.13),
-    makeEntry("pol_zhiyaojun", "止谣君", "1837234894", "politics", 1.12, [], [], "反殖与时政评论博主"),
-    makeEntry("pol_leige", "正直的磊哥", "1771474495", "politics", 1.09),
-    makeEntry("pol_shuita", "水獭一般编-阿怡", "6285204404", "politics", 1.07),
-    makeEntry("pol_fanyongpeng", "范勇鹏-", "7508191062", "politics", 1.06),
-    makeEntry("pol_faguopiao", "法国漂", "2323101850", "politics", 1.03),
-    makeEntry("pol_huaitudou", "一个坏土豆", "7384186077", "politics", 1.03),
-    makeEntry("pol_gaozhikai", "高志凯频道", "7795630224", "politics", 1.01, [], [], "强立场国际问题学者"),
-    makeEntry("pol_wuxin", "无心简影", "5564927603", "politics", 1.00),
-    makeEntry("pol_pingyuan", "平原公子赵胜", "1564834725", "politics", 0.99),
-    makeEntry("pol_xiangligang", "飞象网项立刚", "1481944214", "politics", 0.96),
-    makeEntry("pol_nanya", "南亚研究通讯", "5528109788", "politics", 0.96),
-    makeEntry("pol_xiping", "西平郡御史", "1863031164", "politics", 0.94, [], [], "历史与时政民族叙事"),
-    makeEntry("pol_jinxue", "金靴RedBoy", "7255302319", "politics", 0.89, [], [], "强立场时政长文评论"),
-    makeEntry("pol_zhaozheng", "赵铮-同志", "5365769881", "politics", 0.89),
-    makeEntry("pol_boston", "波士顿圆脸", "3903189121", "politics", 0.86),
-    makeEntry("pol_chaitai", "拆台CT", "6059492811", "politics", 0.86, [], [], "科技与反殖时政评论"),
-    makeEntry("pol_lijianqiu", "李建秋的世界", "1687813073", "politics", 0.84, ["李建秋的窝窝"], ["7991337010"], "含关联小号 李建秋的窝窝"),
-    makeEntry("pol_baorong", "包容万物恒河水", "1671109627", "politics", 0.82),
-    makeEntry("pol_xudezhi", "徐德智不在UN", "1830834613", "politics", 0.80),
-    makeEntry("pol_diba", "帝吧官微", "7010131150", "politics", 0.78),
-    makeEntry("pol_huanxiangkuang", "幻想狂劉先生", "2155926845", "politics", 0.77, [], [], "历史与时政键政大V"),
-    makeEntry("pol_lukewen", "卢克文", "1875293522", "politics", 0.76),
-    makeEntry("pol_zhangbeihai", "胜利主义章北海", "2281157913", "politics", 0.75),
-    makeEntry("pol_ziwuxiashi", "子午侠士", "5067914848", "politics", 0.75),
-    makeEntry("pol_jincanrong", "金灿荣教授", "7264589101", "politics", 0.73),
-    makeEntry("pol_shenyi", "沈逸", "1157864602", "politics", 0.72),
-    makeEntry("pol_nanguiguyi", "南归孤夷", "7782884695", "politics", 0.72),
-    makeEntry("pol_xuji", "徐记观察", "1895859130", "politics", 0.68, [], [], "时政正能量大V"),
-    makeEntry("pol_yuyuan", "玉渊谭天", "7040797671", "politics", 0.63),
-    makeEntry("pol_tuzhuxi", "兔主席", "1221171697", "politics", 0.61),
-    makeEntry("pol_taiwanshashi", "台湾傻事", "5721376081", "politics", 0.61),
-    makeEntry("pol_wangxiao", "王骁Albert", "5649624264", "politics", 0.54),
-    makeEntry("pol_shipindao", "食贫道", "6420726021", "politics", 0.50),
-    makeEntry("pol_guyan", "孤烟暮蝉", "2150758415", "politics", 0.41),
-    makeEntry("pol_simanan", "司马南", "1263406744", "politics", 0.37, [], [], "老牌时政代表大V"),
-    makeEntry("pol_guancha", "观察者网", "1887344341", "politics", 0.35, ["观察者网出行中心"], ["6060307497"], "含关联号 观察者网出行中心"),
-    makeEntry("pol_sputnik", "俄罗斯卫星通讯社", "2181597154", "politics", 0.29),
-    makeEntry("pol_diguaxiong", "地瓜熊老六", "3939426052", "politics", 0.15, [], [], "老牌时政正能量大V"),
-    makeEntry("pol_simapingbang", "司马平邦", "1400887105", "politics", 0.15),
-
-    // 2. 情感锐评与热门大V (social) - 13
-    makeEntry("soc_caozijian", "曹子建同学2000", "2290414064", "social", 1.21),
-    makeEntry("soc_ximen", "西门大妈", "6154203482", "social", 1.18, ["西门大妈没走丢", "西城大娘"], ["7755237035", "3626282805"], "含关联小号 西门大妈没走丢 / 西城大娘"),
-    makeEntry("soc_tutou", "兔头学姐张铁根", "6994770449", "social", 1.09, [], [], "社会热点与情绪锐评博主"),
-    makeEntry("soc_chenlan", "作家陈岚", "1463707815", "social", 0.90),
-    makeEntry("soc_naiba", "奶霸知道", "1004853823", "social", 0.80, ["是奶霸"], ["5646157925"], "含关联小号 是奶霸"),
-    makeEntry("soc_lushihan", "卢诗翰", "3276099007", "social", 0.80),
-    makeEntry("soc_xionglvshi", "专业戳轮胎熊律师", "1471143571", "social", 0.80),
-    makeEntry("soc_sven_shi", "sven_shi", "2382064902", "social", 0.80),
-    makeEntry("soc_daobili", "皇城根下刀笔吏", "2032759640", "social", 0.64),
-    makeEntry("soc_wanghailin", "汪海林", "1497714867", "social", 0.63),
-    makeEntry("soc_kailei", "凯雷", "1496883514", "social", 0.53),
-    makeEntry("soc_liji", "理记", "1907166177", "social", 0.50),
-    makeEntry("soc_situka98", "斯图卡98", "3279710155", "social", 0.17),
-
-    // 3. 科技、科普与二次元 (tech_acg) - 4
-    makeEntry("tacg_theresa", "泰蕾莎泰斯塔羅莎", "2621045097", "tech_acg", 1.19, [], [], "二次元与时政情绪转发"),
-    makeEntry("tacg_yili", "伊利达雷之怒", "3089487123", "tech_acg", 1.06),
-    makeEntry("tacg_minv", "谜之免女郎X", "3689493785", "tech_acg", 0.99),
-    makeEntry("tacg_lishenle", "里神楽", "1842706721", "tech_acg", 0.80, ["里神楽喵"], ["7971101702"], "含关联小号 里神楽喵"),
-
-    // 4. 短线炒股资讯号 (stock) - 8
-    makeEntry("stk_suidi", "随地大小股", "7397352101", "stock", 0.29),
-    makeEntry("stk_manman", "满满大牛场", "7558526914", "stock", 0.28),
-    makeEntry("stk_wadigua", "挖地瓜的超级鹿鼎公", "3962719063", "stock", 0.25),
-    makeEntry("stk_dingji", "顶级Da野", "7985389235", "stock", 0.23),
-    makeEntry("stk_xiaoyao", "逍遥图腾", "2965936722", "stock", 0.23),
-    makeEntry("stk_haoyun", "好运股添乐", "7914027062", "stock", 0.23),
-    makeEntry("stk_zhazha", "渣渣超短", "7350424564", "stock", 0.21),
-    makeEntry("stk_qiniu", "骑牛的靓仔", "7993971687", "stock", 0.19),
-
-    // 5. 军事与防务话题 (military) - 8
-    makeEntry("mil_muxing", "牧星观海天", "1638620395", "military", 1.10, ["牧星观天海"], ["6080390942"], "含关联号 牧星观天海"),
-    makeEntry("mil_wanghu", "王虎的舰桥", "6545577536", "military", 1.10),
-    makeEntry("mil_zhangzhidong", "洋务先驱张之洞", "1914919243", "military", 0.85, [], [], "军事与防务话题大V"),
-    makeEntry("mil_huanya", "寰亚SYHP", "5393135816", "military", 0.80),
-    makeEntry("mil_nanhai", "南海的浪涛", "1142487595", "military", 0.79),
-    makeEntry("mil_shamu", "沙姆雄狮_EL", "7399894004", "military", 0.74),
-    makeEntry("mil_feiyang", "飞扬军事铁背心", "2139949234", "military", 0.67, ["飞扬军事"], ["1759354161"], "含原名号 飞扬军事"),
-    makeEntry("mil_zhanjia", "战甲装研菌", "5035763146", "military", 0.44),
-
-    // 6. 海外猎奇与暗黑叙事 (overseas) - 9
-    makeEntry("ovs_wanshiwu", "纯洁的万事屋", "3359389864", "overseas", 1.28),
-    makeEntry("ovs_jokie", "Jokielicious", "1930723113", "overseas", 1.23),
-    makeEntry("ovs_hailanzhu", "海兰珠阿婶", "8013891733", "overseas", 1.19),
-    makeEntry("ovs_yujiaolong", "盖世英雄玉椒龙", "5230132970", "overseas", 1.15, [], [], "海外新鲜事与涉日台情绪吐槽"),
-    makeEntry("ovs_laoa", "斯奎奇大王牢A", "9133646850", "overseas", 1.11),
-    makeEntry("ovs_feizhouqiuzhang", "某非洲酋长2", "7881210242", "overseas", 1.11, [], [], "对日负面搬运与海外吐槽"),
-    makeEntry("ovs_xiaobaitu", "你的充气小白兔", "1676492475", "overseas", 0.91, [], [], "海外新鲜事与美欧负面叙事"),
-    makeEntry("ovs_huangbin", "黄斌", "1604224063", "overseas", 0.84, [], [], "海外观察与立场型时政博主"),
-    makeEntry("ovs_paingod", "paingod", "1433680664", "overseas", 0.80)
+    makeEntry("pol_shuyu", "树语treetalk", "7942871901", "overseas_life", "T1", 1.12, [], [], "前NHK中国籍员工，日本社会文化深度批判"),
+    makeEntry("pol_2049world", "2049年的世界", "1158166641", "hard_politics", "T1", 1.07, [], [], "国内政治与反公知体制评论"),
+    makeEntry("pol_daiyuxiao", "戴雨潇Dai", "1686096655", "hard_politics", "T1", 1.10, [], [], "在野御史、涉台与国内时政评论（关联小号 左右逢源戴南山）"),
+    makeEntry("pol_creamy", "Creamy蕉", "7690478167", "hard_politics", "T1", 0.99, [], [], "时事舆论博主，“殖人”词源作者"),
+    makeEntry("pol_zhiyaojun", "止谣君", "1837234894", "hard_politics", "T1", 1.05, [], [], "反启蒙舆论辟谣与政法对比评论"),
+    makeEntry("pol_leige", "正直的磊哥", "1771474495", "hard_politics", "T1", 1.10, [], [], "强立场时政评论与舆论反击"),
+    makeEntry("pol_shuita", "水獭一般编-阿怡", "6285204404", "hard_politics", "T1", 1.06, [], [], "观察者网编辑，政治文化与军武装备"),
+    makeEntry("pol_fanyongpeng", "范勇鹏-", "7508191062", "geopolitics", "T2", 0.78, [], [], "复旦大学教授，中美制度与国际政治比较"),
+    makeEntry("pol_faguopiao", "法国漂", "2323101850", "overseas_life", "T1", 1.03, [], [], "法国生活收入译制与欧美社会观察"),
+    makeEntry("pol_huaitudou", "一个坏土豆", "7384186077", "hard_politics", "T1", 1.04, [], [], "国内时政舆论主力长文博主"),
+    makeEntry("pol_gaozhikai", "高志凯频道", "7795630224", "geopolitics", "T2", 0.72, [], [], "国际问题学者，大国博弈与全球治理"),
+    makeEntry("pol_wuxin", "无心简影", "5564927603", "hard_politics", "T1", 1.04, [], [], "时事视频与涉外舆论反击"),
+    makeEntry("pol_pingyuan", "平原公子赵胜", "1564834725", "hard_politics", "T1", 1.15, [], [], "国内时政与热点话题评论大V"),
+    makeEntry("pol_xiangligang", "飞象网项立刚", "1481944214", "macro_tech_econ", "T2", 0.89, [], [], "通信产业、华为硬件与AI算力基建"),
+    makeEntry("pol_nanya", "南亚研究通讯", "5528109788", "geopolitics", "T1", 1.04, [], [], "南亚与印度地缘政经专业观察"),
+    makeEntry("pol_xiping", "西平郡御史", "1863031164", "history_culture", "T1", 1.03, [], [], "历史科普博主（另一半历史超话主持）"),
+    makeEntry("pol_jinxue", "金靴RedBoy", "7255302319", "hard_politics", "T2", 0.71, [], [], "强立场长篇政论与历史/体育时评"),
+    makeEntry("pol_zhaozheng", "赵铮-同志", "5365769881", "hard_politics", "T1", 0.99, [], [], "左翼政治博主、理论键政手"),
+    makeEntry("pol_boston", "波士顿圆脸", "3903189121", "geopolitics", "T2", 0.71, [], [], "美洲政治与国际时政访谈视频博主"),
+    makeEntry("pol_chaitai", "拆台CT", "6059492811", "law_civic", "T2", 0.80, [], [], "司法热案（王双欢案等）与公共舆情事件拆解"),
+    makeEntry("pol_lijianqiu", "李建秋的世界", "1687813073", "geopolitics", "T2", 0.94, ["李建秋的窝窝"], ["7991337010"], "欧洲与西方地缘政经观察（含小号 李建秋的窝窝）"),
+    makeEntry("pol_baorong", "包容万物恒河水", "1671109627", "geopolitics", "T2", 0.86, [], [], "开源情报搬运与国际地缘政经分析"),
+    makeEntry("pol_xudezhi", "徐德智不在UN", "1830834613", "geopolitics", "T2", 0.80, [], [], "驻联合国记者，多边外交与国际新闻"),
+    makeEntry("pol_diba", "帝吧官微", "7010131150", "hard_politics", "T2", 0.67, [], [], "爱国舆论阵地与涉台涉日反击大号"),
+    makeEntry("pol_huanxiangkuang", "幻想狂劉先生", "2155926845", "history_culture", "T2", 0.79, [], [], "历史博主，历史小说《兵者不祥》《甲申前夜》作者"),
+    makeEntry("pol_lukewen", "卢克文", "1875293522", "geopolitics", "T3", 0.38, [], [], "国际地缘与区域政经长文（灰灯泛破圈大V）"),
+    makeEntry("pol_zhangbeihai", "胜利主义章北海", "2281157913", "social_commentary", "T2", 0.83, [], [], "乒乓体育饭圈、数码物价与民生短评"),
+    makeEntry("pol_ziwuxiashi", "子午侠士", "5067914848", "hard_politics", "T1", 0.98, [], [], "国内时政评论与社会热点舆论辨析"),
+    makeEntry("pol_jincanrong", "金灿荣教授", "7264589101", "geopolitics", "T3", 0.32, [], [], "著名国际问题专家（灰灯泛破圈大V）"),
+    makeEntry("pol_shenyi", "沈逸", "1157864602", "geopolitics", "T2", 0.74, [], [], "复旦国政系教授，大国关系与网络空间治理"),
+    makeEntry("pol_nanguiguyi", "南归孤夷", "7782884695", "geopolitics", "T2", 0.81, [], [], "涉台与海外国际资讯评论"),
+    makeEntry("pol_xuji", "徐记观察", "1895859130", "hard_politics", "T2", 0.76, [], [], "建政舆论观察兼评足坛与影视行业"),
+    makeEntry("pol_yuyuan", "玉渊谭天", "7040797671", "geopolitics", "T3", 0.32, [], [], "资深政经外交与经贸博弈解读（灰灯泛媒体）"),
+    makeEntry("pol_tuzhuxi", "兔主席", "1221171697", "macro_tech_econ", "T3", 0.34, [], [], "投行视角宏观政经、救市政策与中美半导体博弈"),
+    makeEntry("pol_taiwanshashi", "台湾傻事", "5721376081", "hard_politics", "T3", 0.32, [], [], "台湾政治新闻与岛内舆论搬运"),
+    makeEntry("pol_wangxiao", "王骁Albert", "5649624264", "geopolitics", "T3", 0.35, [], [], "国际地缘与历史政经长视频主讲"),
+    makeEntry("pol_shipindao", "食贫道", "6420726021", "overseas_life", "T3", 0.33, [], [], "全球人文美食纪录片VLOG（灰灯泛破圈博主）"),
+    makeEntry("pol_guyan", "孤烟暮蝉", "2150758415", "hard_politics", "T3", 0.34, [], [], "老牌国内爱国时政大V"),
+    makeEntry("pol_simanan", "司马南", "1263406744", "hard_politics", "T3", 0.26, [], [], "老牌国内时政舆论大V"),
+    makeEntry("pol_guancha", "观察者网", "1887344341", "geopolitics", "T3", 0.33, ["观察者网出行中心"], ["6060307497"], "综合政经与时事官媒（含关联号 观察者网出行中心，灰灯泛媒体）"),
+    makeEntry("pol_sputnik", "俄罗斯卫星通讯社", "2181597154", "geopolitics", "T3", 0.37, [], [], "俄方国际新闻专线官媒（灰灯泛媒体）"),
+    makeEntry("pol_diguaxiong", "地瓜熊老六", "3939426052", "hard_politics", "T3", 0.34, [], [], "时政漫画家与舆论吐槽大V"),
+    makeEntry("pol_simapingbang", "司马平邦", "1400887105", "hard_politics", "T3", 0.35, [], [], "老牌时政评论人兼影视评论"),
+    makeEntry("soc_caozijian", "曹子建同学2000", "2290414064", "social_commentary", "T1", 1.08, [], [], "生活段子、方言文化与日常医疗杂谈"),
+    makeEntry("soc_ximen", "西门大妈", "6154203482", "social_commentary", "T2", 0.96, ["西门大妈没走丢", "西城大娘"], ["7755237035", "3626282805"], "情感生活随笔与社会民生吐槽（含小号 西门大妈没走丢 / 西城大娘）"),
+    makeEntry("soc_tutou", "兔头学姐张铁根", "6994770449", "social_commentary", "T1", 0.97, [], [], "社会议题、影视消费与两性争论吐槽"),
+    makeEntry("soc_chenlan", "作家陈岚", "1463707815", "social_commentary", "T1", 1.01, [], [], "两性婚姻伦理与社会热点评论"),
+    makeEntry("soc_naiba", "奶霸知道", "1004853823", "social_commentary", "T3", 0.38, ["是奶霸"], ["5646157925"], "社会热点吃瓜、反NGO与日常杂谈（含小号 是奶霸）"),
+    makeEntry("soc_lushihan", "卢诗翰", "3276099007", "macro_tech_econ", "T3", 0.35, [], [], "互联网AI产品、具身机器人与微短剧商业观察"),
+    makeEntry("soc_xionglvshi", "专业戳轮胎熊律师", "1471143571", "law_civic", "T2", 0.77, [], [], "执业律师兼独立游戏开发；刑民热案评析"),
+    makeEntry("soc_sven_shi", "sven_shi", "2382064902", "macro_tech_econ", "T2", 0.83, [], [], "房地产乘数效应、学区教育与城市经济分析"),
+    makeEntry("soc_daobili", "皇城根下刀笔吏", "2032759640", "law_civic", "T2", 0.76, [], [], "法律博主，司法实务与婚姻法律分析"),
+    makeEntry("soc_wanghailin", "汪海林", "1497714867", "history_culture", "T2", 0.75, [], [], "著名编剧，影视创作批评与行业热评"),
+    makeEntry("soc_kailei", "凯雷", "1496883514", "law_civic", "T3", 0.34, [], [], "资深媒体人，港闻与公共事件追踪"),
+    makeEntry("soc_liji", "理记", "1907166177", "law_civic", "T3", 0.32, [], [], "硬核时评调查与热点案件追踪"),
+    makeEntry("soc_situka98", "斯图卡98", "3279710155", "social_commentary", "T1", 1.05, [], [], "社会民生奇闻与生活热瓜聚合大号"),
+    makeEntry("tacg_theresa", "泰蕾莎泰斯塔羅莎", "2621045097", "acg_game", "T1", 1.00, [], [], "动漫博主，ACG与网络舆论吐槽"),
+    makeEntry("tacg_yili", "伊利达雷之怒", "3089487123", "acg_game", "T1", 1.04, ["见谏"], ["6872497783"], "魔兽世界公会会长与游戏杂谈（含关联小号 见谏）"),
+    makeEntry("tacg_minv", "谜之免女郎X", "3689493785", "acg_game", "T1", 1.02, [], [], "动漫博主、OC超话主持与ACG二创"),
+    makeEntry("tacg_lishenle", "里神楽", "1842706721", "acg_game", "T3", 0.33, ["里神楽喵"], ["7971101702"], "动漫博主与ACG日常（含小号 里神楽喵）"),
+    makeEntry("mil_muxing", "牧星观海天", "1638620395", "military", "T1", 1.11, ["牧星观天海"], ["6080390942"], "美国航母与西太军力开源情报（含关联号 牧星观天海）"),
+    makeEntry("mil_wanghu", "王虎的舰桥", "6545577536", "military", "T1", 1.10, [], [], "海空军装备与防务段子锐评"),
+    makeEntry("mil_zhangzhidong", "洋务先驱张之洞", "1914919243", "military", "T2", 0.74, [], [], "中国航展与人民空军军机实拍"),
+    makeEntry("mil_huanya", "寰亚SYHP", "5393135816", "geopolitics", "T3", 0.33, [], [], "美俄欧中东国际政治快讯"),
+    makeEntry("mil_nanhai", "南海的浪涛", "1142487595", "military", "T1", 1.09, [], [], "南海态势感知专家与军工科普"),
+    makeEntry("mil_shamu", "沙姆雄狮_EL", "7399894004", "military", "T1", 1.00, [], [], "中东、北非、东欧军事冲突开源情报"),
+    makeEntry("mil_feiyang", "飞扬军事铁背心", "2139949234", "military", "T2", 0.85, ["飞扬军事"], ["1759354161"], "老牌军事论坛代表账号（含原名 飞扬军事）"),
+    makeEntry("mil_zhanjia", "战甲装研菌", "5035763146", "military", "T2", 0.70, [], [], "军品战术装备与警务实战科普"),
+    makeEntry("ovs_wanshiwu", "纯洁的万事屋", "3359389864", "social_commentary", "T1", 1.04, [], [], "消费维权、家电团购与社会吐槽"),
+    makeEntry("ovs_jokie", "Jokielicious", "1930723113", "overseas_life", "T1", 1.12, [], [], "跨文化翻译科普与海外社会观察"),
+    makeEntry("ovs_hailanzhu", "海兰珠阿婶", "8013891733", "overseas_life", "T1", 1.13, [], [], "推特海外华人与日美舆情观察吐槽"),
+    makeEntry("ovs_yujiaolong", "盖世英雄玉椒龙", "5230132970", "overseas_life", "T1", 1.03, [], [], "欧美社会文化吐槽与海外新鲜事"),
+    makeEntry("ovs_laoa", "斯奎奇大王牢A", "9133646850", "overseas_life", "T2", 0.83, [], [], "北美新教伦理与美国社会生态长视频"),
+    makeEntry("ovs_feizhouqiuzhang", "某非洲酋长2", "7881210242", "overseas_life", "T3", 0.35, [], [], "日本社会物价与网右话术剖析"),
+    makeEntry("ovs_xiaobaitu", "你的充气小白兔", "1676492475", "overseas_life", "T1", 1.05, [], [], "北美社会医疗与高华生态观察"),
+    makeEntry("ovs_huangbin", "黄斌", "1604224063", "overseas_life", "T2", 0.82, [], [], "海外国际教育与非洲生活观察"),
+    makeEntry("ovs_paingod", "paingod", "1433680664", "overseas_life", "T2", 0.82, [], [], "海外新鲜事视频搬运与航展实拍"),
+    makeEntry("pol_jiangyuxingzhou", "江宇行舟", "5971014716", "hard_politics", "T1", 1.09, [], [], "中外政经与历史文化时评"),
+    makeEntry("eco_haoqian", "郝倩在欧洲", "1660925262", "macro_tech_econ", "T1", 1.07, [], [], "新浪财经M+Lady，欧洲财经与商业观察"),
+    makeEntry("soc_xieneng", "邪能之槌", "6284371042", "social_commentary", "T1", 1.06, [], [], "两性议题与劳动社会热案吐槽"),
+    makeEntry("soc_jienigui", "杰尼龟说", "7844581127", "social_commentary", "T1", 1.05, [], [], "婚恋民生与社会热榜问答搬运"),
+    makeEntry("soc_zhtttyzh", "zhtttyzh", "7766315775", "social_commentary", "T1", 1.04, [], [], "家庭日常、婚恋热点与AI社会吐槽"),
+    makeEntry("mil_woniukeji", "蜗牛柯基", "1015206261", "military", "T1", 1.03, [], [], "美伊俄乌战区军力部署图解开源情报"),
+    makeEntry("eco_jiaoqiu", "持续低熵喜欢胶球", "7823553961", "macro_tech_econ", "T1", 1.02, [], [], "AI数学推理、算力电力经济与地缘推演"),
+    makeEntry("his_fangwu", "防务的避风港", "2003059572", "history_culture", "T1", 1.02, [], [], "历史博主，南北朝/明宋史剧吐槽与文化杂谈"),
+    makeEntry("mil_menghujing", "萌虎鲸", "7304230503", "military", "T1", 1.02, [], [], "航空、航天与核武器科普博主"),
+    makeEntry("eco_chengyichong", "成一虫", "1400921537", "macro_tech_econ", "T1", 1.02, [], [], "财政预算背景，价值投资与铜业芯片宏观分析"),
+    makeEntry("mil_mengyin", "萌音新视界", "5374609030", "military", "T1", 1.01, [], [], "解放军与俄军军武阅兵防务视频"),
+    makeEntry("his_xixihelaozhuo", "西西河老拙", "1615141935", "history_culture", "T1", 1.00, [], [], "党史军史《回望人民军队百年历程》长篇连载"),
+    makeEntry("pol_dainanshan", "左右逢源戴南山", "6266820603", "hard_politics", "T1", 0.99, [], [], "戴雨潇小号，国内时政与社会热点评论"),
+    makeEntry("eco_tianxingliangduan", "天行两端", "7785029799", "macro_tech_econ", "T1", 1.00, [], [], "宏观PMI、外贸钢材、AI算力与新能源产业分析"),
+    makeEntry("pol_xixisifu", "西西厮福", "7229616073", "hard_politics", "T1", 0.96, [], [], "舆论战场对线与社会性别议题吐槽"),
+    makeEntry("soc_dapiaoliang", "大漂亮傻事", "7375654205", "social_commentary", "T1", 0.96, [], [], "社会热点吃瓜与文娱民生短评"),
+    makeEntry("geo_wangmengyuan", "王孟源dudu", "7004651876", "geopolitics", "T2", 0.76, [], [], "国际战略、外交博弈与俄乌/金融史观长文"),
+    makeEntry("geo_lingshi", "领事闲谈", "1444313404", "geopolitics", "T2", 0.74, [], [], "前驻外外事人员，中美关系与外媒译评"),
+    makeEntry("soc_waxili", "二逼瓦西里", "2742786365", "social_commentary", "T2", 0.76, [], [], "中年生活随笔、饮食健康与日常吐槽"),
+    makeEntry("eco_hanfulai", "大英良心汉弗莱", "5205312904", "macro_tech_econ", "T2", 0.76, [], [], "地方财政循环、AI就业替代与国产产业观察"),
+    makeEntry("ovs_joken", "Joken是个runner", "5371314996", "overseas_life", "T2", 0.82, [], [], "NYT/经济学人/卫报外刊编译与书评"),
+    makeEntry("soc_chiming", "驰名双标菌", "6190405002", "social_commentary", "T3", 0.38, [], [], "两性婚姻热点与家庭伦理吐槽"),
+    makeEntry("ovs_huanya", "寰亚看世界", "6571526548", "overseas_life", "T3", 0.38, [], [], "海外新鲜事综合资讯搬运"),
+    makeEntry("mil_shenhailieren", "深海猎人Enterprise-CVN80", "7945835335", "military", "T3", 0.38, [], [], "军武防务资讯与战机追踪"),
+    makeEntry("his_wuweiliye", "无为李爷", "3812400789", "history_culture", "T3", 0.38, [], [], "党史军史历史博主"),
+    makeEntry("law_wangjiangyu", "王江雨Law", "1068248497", "law_civic", "T3", 0.38, [], [], "香港城大法学院教授，国际法与AI治理法律"),
+    makeEntry("his_yipinghaian", "一玶海岸", "2464323931", "history_culture", "T3", 0.38, [], [], "历史博主，新加坡建国史、历史与文化评论"),
+    makeEntry("eco_qianhr", "前HR随笔", "6178081953", "macro_tech_econ", "T3", 0.38, [], [], "新能源汽车出海、芯片AI与宏观经济观察"),
+    makeEntry("geo_housha", "后沙月光本尊", "2624755655", "geopolitics", "T3", 0.38, [], [], "国际政治史料与美俄印外媒评论"),
+    makeEntry("geo_chenping", "眉山论剑陈平", "6616523296", "geopolitics", "T3", 0.38, [], [], "国际地缘与大国战略格局评论"),
+    makeEntry("soc_yushizaiye", "御史在野", "2264713730", "social_commentary", "T3", 0.38, [], [], "汽车消费、社会热梗与民生吐槽"),
+    makeEntry("mil_china_hangtian", "China航天", "5616492130", "military", "T3", 0.38, [], [], "载人航天与火箭发射航天博主"),
+    makeEntry("his_yishiweijian", "以史为鉴V", "5410945006", "history_culture", "T3", 0.38, [], [], "影响力历史大V，《北京的中轴线》文史作者"),
+    makeEntry("soc_leisilin", "雷斯林Raist", "2216334181", "social_commentary", "T3", 0.38, [], [], "生活美食、体育旅行与社会文化随笔")
   ];
 
   const DEFAULT_BASELINE_EXCLUSIONS = [
-    "微博红包", "微博会员小秘书", "微博社交会员", "微博客服", "微博智搜", "头条文章",
-    "人民日报", "央视新闻", "新华社", "人民网", "中国新闻网", "中国新闻周刊", "中国警方在线", "新浪新闻", "新浪热点",
-    "开心鸭", "阑夕", "梁斌penny", "高飞", "来去之间", "宝玉xp", "楚团长聊聊天",
-    "tombkeeper", "t0mbkeeper"
+    "t0mbkeeper", "tombkeeper", "中国新闻周刊", "中国新闻网", "中国警方在线",
+    "人民日报", "人民网", "央视新闻", "头条文章", "宝玉xp",
+    "开心鸭", "微博会员小秘书", "微博客服", "微博智搜", "微博社交会员",
+    "微博红包", "新华社", "新浪新闻", "新浪热点", "来去之间",
+    "梁斌penny", "楚团长聊聊天", "阑夕", "高飞"
   ];
 
   function normalizeText(v) {
@@ -234,17 +331,20 @@
       exemptFollowedUsers: true,
       strictSharedExemption: false,
       muteDefaultMode: "collapse",
-      warnThreshold: 3.1,
-      highThreshold: 4.7,
+      warnThreshold: 2.85,
+      highThreshold: 4.5,
       cacheTtlDays: 7,
       followScanMaxPages: 9,
       enabledCategories: {
-        politics: true,
-        social: true,
-        tech_acg: true,
-        stock: true,
+        hard_politics: true,
+        geopolitics: true,
         military: true,
-        overseas: true
+        macro_tech_econ: true,
+        law_civic: true,
+        history_culture: true,
+        overseas_life: true,
+        social_commentary: true,
+        acg_game: true
       },
       customFeatures: [],
       disabledFeatureIds: [],
@@ -293,7 +393,10 @@
     if (!item || typeof item !== "object") return null;
     const screenName = normalizeText(item.screenName || item.name);
     if (!screenName) return null;
-    const category = CATEGORY_META[item.category] ? item.category : "politics";
+    const rawCat = normalizeText(item.category);
+    const category = CATEGORY_META[rawCat]
+      ? rawCat
+      : (CUSTOM_FEATURE_FALLBACK_MAP[rawCat] || "hard_politics");
     const id = normalizeText(item.id) || `custom_${normalizeKey(screenName)}`;
     const uid = normalizeUid(item.uid);
     const aliases = Array.isArray(item.aliases)
@@ -306,6 +409,7 @@
     const weight = Number.isFinite(rawW) && rawW > 0
       ? Math.round(Math.min(5, Math.max(0.1, rawW)) * 100) / 100
       : 1.0;
+    const { tier, signalColor } = inferSignalTier(weight, normalizeText(item.tier), normalizeText(item.signalColor));
     return {
       id,
       screenName,
@@ -313,9 +417,35 @@
       aliases,
       aliasUids,
       category,
+      tier,
+      signalColor,
       weight,
       note: normalizeText(item.note)
     };
+  }
+
+  function migrateEnabledCategories(rawCats) {
+    const out = {};
+    for (const k of Object.keys(CATEGORY_META)) {
+      out[k] = true;
+    }
+    if (!rawCats || typeof rawCats !== "object") {
+      return out;
+    }
+    const legacyDisabledTargets = new Set();
+    for (const [legacyKey, targets] of Object.entries(LEGACY_CATEGORY_MAP)) {
+      if (Object.prototype.hasOwnProperty.call(rawCats, legacyKey) && rawCats[legacyKey] === false) {
+        for (const t of targets) legacyDisabledTargets.add(t);
+      }
+    }
+    for (const k of Object.keys(CATEGORY_META)) {
+      if (Object.prototype.hasOwnProperty.call(rawCats, k)) {
+        out[k] = rawCats[k] !== false;
+      } else if (legacyDisabledTargets.has(k)) {
+        out[k] = false;
+      }
+    }
+    return out;
   }
 
   function normalizeState(raw, now = Date.now()) {
@@ -333,7 +463,8 @@
     base.hoverAutoCheck = Boolean(src.hoverAutoCheck);
     base.confirmBeforeBlock = src.confirmBeforeBlock !== false;
     base.exemptFollowedUsers = src.exemptFollowedUsers !== false;
-    base.strictSharedExemption = Boolean(src.strictSharedExemption);
+    // Retired in v1.6.0: strictSharedExemption is always false (100% objective scoring)
+    base.strictSharedExemption = false;
     base.muteDefaultMode = src.muteDefaultMode === "hide" ? "hide" : "collapse";
 
     const rawWarn = Number(src.warnThreshold);
@@ -343,10 +474,10 @@
 
     base.warnThreshold = Number.isFinite(rawWarn) && rawWarn >= 0.5
       ? Math.round(rawWarn * 100) / 100
-      : 3.1;
+      : 2.85;
     base.highThreshold = Number.isFinite(rawHigh) && rawHigh >= base.warnThreshold
       ? Math.round(rawHigh * 100) / 100
-      : Math.max(4.7, Math.round((base.warnThreshold + 1.5) * 100) / 100);
+      : Math.max(4.5, Math.round((base.warnThreshold + 1.5) * 100) / 100);
 
     const ttl = Number(src.cacheTtlDays);
     base.cacheTtlDays = Number.isFinite(ttl) && ttl >= 1 ? Math.min(30, Math.floor(ttl)) : 7;
@@ -356,9 +487,7 @@
       : 9;
 
     if (src.enabledCategories && typeof src.enabledCategories === "object") {
-      for (const k of Object.keys(CATEGORY_META)) {
-        base.enabledCategories[k] = src.enabledCategories[k] !== false;
-      }
+      base.enabledCategories = migrateEnabledCategories(src.enabledCategories);
     }
 
     if (Array.isArray(src.customFeatures)) {
@@ -400,16 +529,19 @@
       const isV2Standard = Math.abs(rawWarn - 3.4) < 0.05 && Math.abs(rawHigh - 5.5) < 0.05;
       const isV2Loose = Math.abs(rawWarn - 4.2) < 0.05 && Math.abs(rawHigh - 6.5) < 0.05;
       const isV2Strict = Math.abs(rawWarn - 2.4) < 0.05 && Math.abs(rawHigh - 4.2) < 0.05;
+      const isV3Standard = Math.abs(rawWarn - 3.1) < 0.05 && Math.abs(rawHigh - 4.7) < 0.05 && (!Number.isFinite(rawScanPages) || rawScanPages === 9);
+      const isV3Loose = Math.abs(rawWarn - 3.9) < 0.05 && Math.abs(rawHigh - 5.6) < 0.05 && (!Number.isFinite(rawScanPages) || rawScanPages === 7);
+      const isV3Strict = Math.abs(rawWarn - 2.5) < 0.05 && Math.abs(rawHigh - 4.1) < 0.05 && (!Number.isFinite(rawScanPages) || rawScanPages === 10);
 
-      if (hasNoThreshold || isV1Standard || isV2Standard) {
+      if (hasNoThreshold || isV1Standard || isV2Standard || isV3Standard) {
         base.warnThreshold = SENSITIVITY_PRESETS.standard.warnThreshold;
         base.highThreshold = SENSITIVITY_PRESETS.standard.highThreshold;
         base.followScanMaxPages = SENSITIVITY_PRESETS.standard.followScanMaxPages;
-      } else if (isV1Loose || isV2Loose) {
+      } else if (isV1Loose || isV2Loose || isV3Loose) {
         base.warnThreshold = SENSITIVITY_PRESETS.loose.warnThreshold;
         base.highThreshold = SENSITIVITY_PRESETS.loose.highThreshold;
         base.followScanMaxPages = SENSITIVITY_PRESETS.loose.followScanMaxPages;
-      } else if (isV1Strict || isV2Strict) {
+      } else if (isV1Strict || isV2Strict || isV3Strict) {
         base.warnThreshold = SENSITIVITY_PRESETS.strict.warnThreshold;
         base.highThreshold = SENSITIVITY_PRESETS.strict.highThreshold;
         base.followScanMaxPages = SENSITIVITY_PRESETS.strict.followScanMaxPages;
@@ -536,7 +668,7 @@
 
   function computeProbabilityFromScore(score, matchedCount = 1) {
     if (!(matchedCount > 0) || !(score > 0)) return 0;
-    const p = 100 / (1 + Math.exp(-1.35 * (score - 2.95)));
+    const p = 100 / (1 + Math.exp(-1.35 * (score - 2.75)));
     return Math.max(1, Math.min(99, Math.round(p)));
   }
 
@@ -567,10 +699,13 @@
     if (!found) return null;
     const entryId = String(found.entry.id || "");
     const isCustom = entryId.startsWith("custom_") || entryId.startsWith("custom-");
-    if (!isCustom && (found.entry.category === "stock" || !(Number(found.entry.weight) >= 1.05))) return null;
+    const { tier, signalColor } = inferSignalTier(found.entry.weight, found.entry.tier, found.entry.signalColor);
+    if (!isCustom && tier !== "T1") return null;
     const cat = CATEGORY_META[found.entry.category] || { label: found.entry.category, shortLabel: found.entry.category };
     return {
       entry: found.entry,
+      tier,
+      signalColor,
       categoryLabel: cat.shortLabel || cat.label,
       categoryFullLabel: cat.label
     };
@@ -630,16 +765,20 @@
         ].filter(Boolean);
         const sharedWithViewer = !simulateVisitor && entryUids.some((u) => viewerSet.has(u));
         const baseWeight = Number(entry.weight) || 1.0;
-        const isCore = entry.category !== "stock" && baseWeight >= 0.85;
-        const sharedExempt = sharedWithViewer && (Boolean(st.strictSharedExemption) || !isCore);
+        const { tier, signalColor } = inferSignalTier(baseWeight, entry.tier, entry.signalColor);
+        // v1.6.0 Objective Scoring Principle: sharedExempt is permanently false
+        const sharedExempt = false;
+        const isCore = tier === "T1";
         hitByEntryId.set(entry.id, {
           id: entry.id,
           uid: entry.uid || "",
           name: entry.screenName,
           category: entry.category,
           categoryLabel: (CATEGORY_META[entry.category] && CATEGORY_META[entry.category].shortLabel) || entry.category,
+          tier,
+          signalColor,
           weight: baseWeight,
-          effectiveWeight: sharedExempt ? 0 : baseWeight,
+          effectiveWeight: baseWeight,
           isCore,
           sharedWithViewer,
           sharedExempt,
@@ -652,6 +791,7 @@
       }
     }
 
+    const tierRank = { T1: 0, T2: 1, T3: 2 };
     const hitItems = [];
     for (const rec of hitByEntryId.values()) {
       categoryCounts[rec.category] = (categoryCounts[rec.category] || 0) + 1;
@@ -661,6 +801,8 @@
         name: rec.name,
         category: rec.category,
         categoryLabel: rec.categoryLabel,
+        tier: rec.tier,
+        signalColor: rec.signalColor,
         weight: rec.weight,
         effectiveWeight: rec.effectiveWeight,
         isCore: rec.isCore,
@@ -670,70 +812,88 @@
         viaAlias: rec.viaAlias
       });
     }
-    hitItems.sort((a, b) => (b.weight || 0) - (a.weight || 0));
+    hitItems.sort((a, b) => {
+      const tr = (tierRank[a.tier] ?? 9) - (tierRank[b.tier] ?? 9);
+      if (tr !== 0) return tr;
+      return (b.weight || 0) - (a.weight || 0);
+    });
 
     const matchedCount = hitItems.length;
-    let coreSum = 0;
-    let panSum = 0;
-    let stockSum = 0;
-    let maxNonStockWeight = 0;
-    const nonStockCats = new Set();
+    const t1ByCat = new Map();
+    const t2ByCat = new Map();
+    const t3ByCat = new Map();
+    let redCount = 0;
+    let yellowCount = 0;
+    let grayCount = 0;
+    const yellowCategories = new Set();
 
-    const byCategory = new Map();
     for (const item of hitItems) {
       if (!(item.effectiveWeight > 0)) continue;
-      if (!byCategory.has(item.category)) byCategory.set(item.category, []);
-      byCategory.get(item.category).push(item.effectiveWeight);
-      if (item.category !== "stock") {
-        nonStockCats.add(item.category);
-        if (item.effectiveWeight > maxNonStockWeight) {
-          maxNonStockWeight = item.effectiveWeight;
-        }
-      }
-    }
-
-    for (const [cat, weights] of byCategory.entries()) {
-      weights.sort((a, b) => b - a);
-      if (cat === "stock") {
-        let sc = 0;
-        const mults = [1.0, 0.60, 0.35];
-        for (let i = 0; i < weights.length; i += 1) {
-          const m = i < mults.length ? mults[i] : 0.20;
-          sc += weights[i] * m;
-        }
-        stockSum = Math.min(0.70, sc);
+      if (item.tier === "T1") {
+        if (!t1ByCat.has(item.category)) t1ByCat.set(item.category, []);
+        t1ByCat.get(item.category).push(item.effectiveWeight);
+        redCount += 1;
+      } else if (item.tier === "T2") {
+        if (!t2ByCat.has(item.category)) t2ByCat.set(item.category, []);
+        t2ByCat.get(item.category).push(item.effectiveWeight);
+        yellowCategories.add(item.category);
+        yellowCount += 1;
       } else {
-        for (let i = 0; i < weights.length; i += 1) {
-          const m = i < 2 ? 1.0 : (i === 2 ? 0.82 : 0.65);
-          const effW = weights[i] * m;
-          if (weights[i] >= 0.85) {
-            coreSum += effW;
-          } else {
-            panSum += effW;
-          }
-        }
+        if (!t3ByCat.has(item.category)) t3ByCat.set(item.category, []);
+        t3ByCat.get(item.category).push(item.effectiveWeight);
+        grayCount += 1;
       }
     }
 
-    const panTotal = panSum + stockSum;
-    const panEffective = 1.85 * Math.log(1 + panTotal / 1.85);
-    const rawScore = coreSum + panEffective;
+    let redSum = 0;
+    for (const weights of t1ByCat.values()) {
+      weights.sort((a, b) => b - a);
+      for (let i = 0; i < weights.length; i += 1) {
+        const m = i < 2 ? 1.0 : (i === 2 ? 0.85 : 0.70);
+        redSum += weights[i] * m;
+      }
+    }
+
+    let yellowRaw = 0;
+    for (const weights of t2ByCat.values()) {
+      weights.sort((a, b) => b - a);
+      for (let i = 0; i < weights.length; i += 1) {
+        const m = i === 0 ? 1.0 : (i === 1 ? 0.88 : (i === 2 ? 0.72 : 0.58));
+        yellowRaw += weights[i] * m;
+      }
+    }
+
+    let grayRaw = 0;
+    for (const weights of t3ByCat.values()) {
+      weights.sort((a, b) => b - a);
+      for (let i = 0; i < weights.length; i += 1) {
+        const m = i === 0 ? 1.0 : (i === 1 ? 0.70 : 0.50);
+        grayRaw += weights[i] * m;
+      }
+    }
 
     const scannedCount = Number(meta.scannedCount) || list.length;
     const friendsCount = Math.max(Number(meta.friendsCount) || 0, scannedCount);
-    const denom = 1 + 0.28 * Math.max(0, Math.log(Math.max(friendsCount, 150) / 350));
-    // Asymmetric damping: total following count only damps pan-topic / stock layer, never dilutes high-purity core anchors
-    let score = (coreSum > 0 || panEffective > 0) ? (coreSum + panEffective / denom) : 0;
+    const logRatio = Math.max(0, Math.log(Math.max(friendsCount, 150) / 350));
 
-    // Specificity Gate: pure pan-topic / pure stock overlap without any >=0.78 anchor cannot cross warnThreshold
-    if (score > 0 && maxNonStockWeight < 0.78 && nonStockCats.size < 3) {
-      score = Math.min(score, Math.max(0, st.warnThreshold - 0.15));
+    const yellowSat = yellowRaw > 0 ? 2.8 * Math.log(1 + yellowRaw / 2.8) : 0;
+    const graySat = grayRaw > 0 ? 0.80 * Math.log(1 + grayRaw / 0.80) : 0;
+    const yellowEff = yellowRaw > 0 ? yellowSat / (1 + 0.10 * logRatio) : 0;
+    const grayEff = grayRaw > 0 ? graySat / (1 + 0.35 * logRatio) : 0;
+
+    const rawScore = redSum + yellowSat + graySat;
+    let score = redSum + yellowEff + grayEff;
+
+    // Specificity Gate: pure Gray or shallow Yellow without any Red anchor cannot cross warnThreshold
+    if (score > 0 && redCount === 0 && !(yellowCount >= 4 && yellowCategories.size >= 3)) {
+      score = Math.min(score, Math.max(0, st.warnThreshold - 0.20));
     }
     score = Math.round(score * 100) / 100;
 
     const effectiveHitCount = hitItems.filter((x) => x.effectiveWeight > 0).length;
     const probability = exemptReason ? 0 : computeProbabilityFromScore(score, effectiveHitCount);
     const level = exemptReason ? "none" : classifyScoreLevel(score, effectiveHitCount, st);
+    const isGrayOnly = matchedCount > 0 && redCount === 0 && yellowCount === 0 && grayCount > 0;
 
     return {
       algoVersion: ALGO_VERSION,
@@ -753,6 +913,14 @@
       hitCount: matchedCount,
       matchedCount,
       effectiveHitCount,
+      tierCounts: { T1: redCount, T2: yellowCount, T3: grayCount },
+      colorCounts: { red: redCount, yellow: yellowCount, gray: grayCount },
+      isGrayOnly,
+      scoreBreakdown: {
+        redSum: Math.round(redSum * 100) / 100,
+        yellowEff: Math.round(yellowEff * 100) / 100,
+        grayEff: Math.round(grayEff * 100) / 100
+      },
       rawScore: Math.round(rawScore * 100) / 100,
       score,
       probability,
@@ -901,14 +1069,15 @@
       next.disabledFeatureIds = data.disabledFeatureIds;
     }
     if (data.enabledCategories && typeof data.enabledCategories === "object") {
-      next.enabledCategories = { ...st.enabledCategories, ...data.enabledCategories };
+      next.enabledCategories = migrateEnabledCategories({ ...st.enabledCategories, ...data.enabledCategories });
     }
     if (data.warnThreshold !== undefined) next.warnThreshold = data.warnThreshold;
     if (data.highThreshold !== undefined) next.highThreshold = data.highThreshold;
     if (data.cacheTtlDays !== undefined) next.cacheTtlDays = data.cacheTtlDays;
     if (data.followScanMaxPages !== undefined) next.followScanMaxPages = data.followScanMaxPages;
     if (data.exemptFollowedUsers !== undefined) next.exemptFollowedUsers = data.exemptFollowedUsers;
-    if (data.strictSharedExemption !== undefined) next.strictSharedExemption = data.strictSharedExemption;
+    // strictSharedExemption retired in v1.6.0 (ignored)
+    if (data.modelSchemaVersion !== undefined) next.modelSchemaVersion = data.modelSchemaVersion;
 
     return normalizeState(next);
   }
@@ -1184,9 +1353,13 @@
     COMPATIBLE_ALGO_VERSIONS,
     MODEL_SCHEMA_VERSION,
     CATEGORY_META,
+    LEGACY_CATEGORY_MAP,
+    CUSTOM_FEATURE_FALLBACK_MAP,
+    SIGNAL_TIER_META,
     SENSITIVITY_PRESETS,
     detectSensitivityPreset,
     formatCompactCount,
+    inferSignalTier,
     DEFAULT_FEATURE_MATRIX,
     DEFAULT_BASELINE_EXCLUSIONS,
     normalizeText,

@@ -200,10 +200,6 @@
             <span>已关注 / 互关博主默认免预警</span>
           </label>
           <label class="wbr-pref-check">
-            <input id="wbr-cfg-strict-shared" type="checkbox" />
-            <span>严格同圈豁免（共同关注的高纯度核心号也免计分；关闭时仅免计泛话题与股评号）</span>
-          </label>
-          <label class="wbr-pref-check">
             <input id="wbr-cfg-confirm-block" type="checkbox" />
             <span>点击「官方拉黑」前二次确认</span>
           </label>
@@ -223,8 +219,8 @@
       </div>
 
       <div class="wbr-card wbr-mt12">
-        <h2>关注的圈子领域开关</h2>
-        <p class="wbr-hint">仅统计已开启领域的代表账号</p>
+        <h2>关注的圈子领域开关（9 大细分板块）</h2>
+        <p class="wbr-hint">仅统计已开启领域的代表账号，颜色圆点对应细分内容板块</p>
         <div id="wbr-category-switches" class="wbr-cat-grid wbr-mt8"></div>
         <div class="wbr-mt12">
           <button id="wbr-save-prefs-btn" type="button" class="wbr-btn wbr-btn-primary">保存偏好设置</button>
@@ -234,8 +230,8 @@
       <details class="wbr-advanced-box wbr-mt12">
         <summary>规则原理与开源说明</summary>
         <ul class="wbr-info-list wbr-mt8">
-          <li><strong>非对称防误伤计分：</strong>内置 85 项脱敏校准参考特征；总关注数仅对泛话题与股评层做对数饱和阻尼，不冲淡高纯度核心特征；单人权重低于预警线（标准 3.1 分），偶有关注不触发标警，结果仅为统计倾向参考。</li>
-          <li><strong>默认豁免边界：</strong>豁免本人、已关注博主及官方蓝V机构号；共同关注默认免计泛话题与股评号，高纯度核心号保留计分并标注「您也关注」（可按需开启上方「严格同圈豁免」）。</li>
+          <li><strong>红 / 黄 / 灰三层源头分层与非对称计分：</strong>内置 111 项实证校准参考特征（🔴 红灯核心 47 · 🟡 黄灯中坚 31 · ⚪ 灰灯伴生 33），覆盖 9 大细分板块。红灯全额计分且免疫关注数稀释，黄灯对数饱和并轻度阻尼，灰灯（泛媒体/跨界大V）按真实信息增益赋低权并强封顶，<strong>单凭灰灯永不触发预警</strong>（标准档预警 2.85 分 / 显著 4.50 分），结果仅为统计倾向参考。</li>
+          <li><strong>全员客观计分与免打扰边界：</strong>豁免本人、已关注博主及官方蓝V机构号；取消共同关注免计分，所有命中特征均严格客观计分，共同关注仅标注「您也关注」供参考。</li>
           <li><strong>隐私与开源：</strong>仅申请 <code>storage</code> 权限，配置与 7 天查询缓存仅存本地 · <a href="https://github.com/valid-studio/weibo-follow-law" target="_blank" rel="noopener noreferrer">GitHub 开源仓库</a></li>
         </ul>
       </details>
@@ -247,12 +243,12 @@
             <h3>识别参数微调</h3>
             <div class="wbr-grid-4 wbr-mt8">
               <label class="wbr-field">
-                <span>轻度倾向提醒分（标准 3.1）</span>
-                <input id="wbr-cfg-warn" type="number" min="0.5" max="20" step="0.1" class="wbr-input" />
+                <span>轻度倾向提醒分（标准 2.85）</span>
+                <input id="wbr-cfg-warn" type="number" min="0.5" max="20" step="0.05" class="wbr-input" />
               </label>
               <label class="wbr-field">
-                <span>显著特征预警分（标准 4.7）</span>
-                <input id="wbr-cfg-high" type="number" min="0.5" max="30" step="0.1" class="wbr-input" />
+                <span>显著特征预警分（标准 4.5）</span>
+                <input id="wbr-cfg-high" type="number" min="0.5" max="30" step="0.05" class="wbr-input" />
               </label>
               <label class="wbr-field">
                 <span>每次最多查看TA的关注数</span>
@@ -287,13 +283,19 @@
 
           <div class="wbr-adv-section">
             <h3>自定义参考博主名单</h3>
-            <p class="wbr-hint">内置常用参考博主开关，也可自行添加</p>
+            <p class="wbr-hint">内置 111 项红/黄/灰三层参考博主开关，也可按层级自行添加</p>
             <div class="wbr-add-bar wbr-mt8">
               <input id="wbr-feat-name" type="text" class="wbr-input" placeholder="博主昵称（如 某账号）" />
               <input id="wbr-feat-aliases" type="text" class="wbr-input" placeholder="曾用名或别名（逗号分隔，选填）" />
               <select id="wbr-feat-cat" class="wbr-select"></select>
+              <select id="wbr-feat-tier" class="wbr-select">
+                <option value="T1">红灯核心 (w=1.0)</option>
+                <option value="T2">黄灯中坚 (w=0.8)</option>
+                <option value="T3">灰灯伴生 (w=0.35)</option>
+              </select>
               <button id="wbr-feat-add-btn" type="button" class="wbr-btn">添加参考博主</button>
             </div>
+            <div id="wbr-tier-filter-bar" class="wbr-tier-filter-bar wbr-mt8"></div>
             <div id="wbr-feature-matrix-list" class="wbr-matrix-list wbr-mt8"></div>
           </div>
 

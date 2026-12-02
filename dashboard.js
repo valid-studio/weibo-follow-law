@@ -5,6 +5,7 @@
   const Engine = window.WBRRadar;
   let state = Engine.defaultState();
   let scanResults = [];
+  let activeTierFilter = "all";
   const rowStatusMap = new Map();
   let toastTimer = null;
 
@@ -188,7 +189,14 @@
 
       const tdLevel = document.createElement("td");
       const pill = document.createElement("span");
-      pill.className = `wbr-pill wbr-pill-${r.level === "high" ? "high" : r.level === "warn" ? "warn" : "low"}`;
+      const tc = r.tierCounts || {
+        T1: (r.hitItems || []).filter((x) => x.tier === "T1").length,
+        T2: (r.hitItems || []).filter((x) => x.tier === "T2").length,
+        T3: (r.hitItems || []).filter((x) => x.tier === "T3").length
+      };
+      const isGrayOnly = Boolean(r.isGrayOnly || (r.hitCount > 0 && tc.T1 === 0 && tc.T2 === 0 && tc.T3 > 0));
+      const tierBreakdown = r.hitCount > 0 ? `红${tc.T1} · 黄${tc.T2} · 灰${tc.T3}` : "";
+      pill.className = `wbr-pill wbr-pill-${r.level === "high" ? "high" : r.level === "warn" ? "warn" : isGrayOnly ? "gray" : "low"}`;
       if (r.exemptReason) {
         pill.textContent = `已免标警 (${r.hitCount || 0}位)`;
         pill.title = r.exemptReason === "following"
@@ -200,15 +208,18 @@
         pill.textContent = "已隐藏关注";
       } else if (!r.hitCount || r.hitCount <= 0) {
         pill.textContent = "未发现明显倾向";
+      } else if (isGrayOnly && r.level === "low") {
+        pill.textContent = `灰灯参考 (${r.hitCount}位 · 未预警)`;
+        pill.title = `仅命中灰灯伴生源 · 加权得分 ${r.score ?? 0}`;
       } else if (r.level === "low") {
-        pill.textContent = `未达预警 (${r.hitCount}位)`;
+        pill.textContent = `未达预警 (${r.hitCount}位 · ${tierBreakdown})`;
         pill.title = `加权得分 ${r.score ?? 0}`;
       } else {
         const prob = r.probability || Engine.computeProbabilityFromScore(r.score ?? r.hitCount, r.hitCount);
         pill.textContent = r.level === "high"
-          ? `定律 ${prob}% (${r.hitCount}位)`
-          : `倾向 ${prob}% (${r.hitCount}位)`;
-        pill.title = `加权得分 ${r.score ?? r.hitCount}`;
+          ? `定律 ${prob}% (${tierBreakdown})`
+          : `倾向 ${prob}% (${tierBreakdown})`;
+        pill.title = `命中 ${r.hitCount} 位 · 加权得分 ${r.score ?? r.hitCount}`;
       }
       tdLevel.appendChild(pill);
 
@@ -220,11 +231,10 @@
       tdCats.textContent = cats || "-";
 
       const tdHits = document.createElement("td");
+      const tierTag = (t) => (t === "T1" ? "[红]" : t === "T2" ? "[黄]" : "[灰]");
       const hitNames = (r.hitItems || []).map((x) => {
-        if (x.sharedWithViewer) {
-          return x.sharedExempt ? `${x.name}(共同免计)` : `${x.name}(您也关注)`;
-        }
-        return x.name;
+        const prefix = tierTag(x.tier || "T2");
+        return x.sharedWithViewer ? `${prefix}${x.name}(您也关注)` : `${prefix}${x.name}`;
       });
       tdHits.textContent = hitNames.slice(0, 8).join("、") || "-";
       if (hitNames.length > 0) {
@@ -277,12 +287,18 @@
     document.getElementById("wbr-cfg-cache-days").value = String(state.cacheTtlDays);
     document.getElementById("wbr-cfg-default-mode").value = state.muteDefaultMode;
     document.getElementById("wbr-cfg-exempt-followed").checked = state.exemptFollowedUsers;
-    const strictSharedEl = document.getElementById("wbr-cfg-strict-shared");
-    if (strictSharedEl) strictSharedEl.checked = Boolean(state.strictSharedExemption);
     document.getElementById("wbr-cfg-confirm-block").checked = state.confirmBeforeBlock;
     document.getElementById("wbr-cfg-hover-auto").checked = state.hoverAutoCheck;
     document.getElementById("wbr-cfg-autoscan").checked = state.autoScanViewport;
     document.getElementById("wbr-cfg-cleancheck").checked = state.showCleanCheckmark;
+
+    const catFeatureCounts = {};
+    for (const f of Engine.DEFAULT_FEATURE_MATRIX) {
+      catFeatureCounts[f.category] = (catFeatureCounts[f.category] || 0) + 1;
+    }
+    for (const f of state.customFeatures || []) {
+      catFeatureCounts[f.category] = (catFeatureCounts[f.category] || 0) + 1;
+    }
 
     const catWrap = document.getElementById("wbr-category-switches");
     catWrap.innerHTML = "";
@@ -301,9 +317,12 @@
         await saveState(next);
         showToast(`已${cb.checked ? "开启" : "关闭"}「${meta.label}」`);
       });
+      const dot = document.createElement("span");
+      dot.className = "wbr-cat-dot";
+      dot.style.backgroundColor = meta.color || "#64748b";
       const span = document.createElement("span");
-      span.textContent = meta.label;
-      lbl.append(cb, span);
+      span.textContent = `${meta.label} (${catFeatureCounts[cid] || 0})`;
+      lbl.append(cb, dot, span);
       catWrap.appendChild(lbl);
     }
 
@@ -337,14 +356,43 @@
       featSelect.appendChild(opt);
     }
 
-    const matrixWrap = document.getElementById("wbr-feature-matrix-list");
-    matrixWrap.innerHTML = "";
-    const disabledSet = new Set(state.disabledFeatureIds || []);
     const allEntries = [
       ...Engine.DEFAULT_FEATURE_MATRIX.map((x) => ({ ...x, isCustom: false })),
       ...(state.customFeatures || []).map((x) => ({ ...x, isCustom: true }))
     ];
-    for (const entry of allEntries) {
+    const t1Cnt = allEntries.filter((x) => (x.tier || "T2") === "T1").length;
+    const t2Cnt = allEntries.filter((x) => (x.tier || "T2") === "T2").length;
+    const t3Cnt = allEntries.filter((x) => (x.tier || "T2") === "T3").length;
+
+    const filterBar = document.getElementById("wbr-tier-filter-bar");
+    if (filterBar) {
+      filterBar.innerHTML = "";
+      const filterOpts = [
+        { id: "all", label: `全部 (${allEntries.length})` },
+        { id: "T1", label: `🔴 红灯核心 (${t1Cnt})` },
+        { id: "T2", label: `🟡 黄灯中坚 (${t2Cnt})` },
+        { id: "T3", label: `⚪ 灰灯伴生 (${t3Cnt})` }
+      ];
+      for (const fo of filterOpts) {
+        const fBtn = document.createElement("button");
+        fBtn.type = "button";
+        fBtn.className = `wbr-tier-filter-btn ${activeTierFilter === fo.id ? "is-active" : ""}`;
+        fBtn.textContent = fo.label;
+        fBtn.addEventListener("click", () => {
+          activeTierFilter = fo.id;
+          renderFeatureSettings();
+        });
+        filterBar.appendChild(fBtn);
+      }
+    }
+
+    const matrixWrap = document.getElementById("wbr-feature-matrix-list");
+    matrixWrap.innerHTML = "";
+    const disabledSet = new Set(state.disabledFeatureIds || []);
+    const visibleEntries = activeTierFilter === "all"
+      ? allEntries
+      : allEntries.filter((x) => (x.tier || "T2") === activeTierFilter);
+    for (const entry of visibleEntries) {
       const box = document.createElement("div");
       box.className = "wbr-matrix-item";
       const left = document.createElement("label");
@@ -365,7 +413,16 @@
       left.append(cb, txt);
       box.appendChild(left);
 
-      const isCoreEntry = entry.category !== "stock" && Number(entry.weight) >= 0.85;
+      const { tier, signalColor } = Engine.inferSignalTier(entry.weight, entry.tier, entry.signalColor);
+      const tierLabel = tier === "T1" ? "红灯" : tier === "T2" ? "黄灯" : "灰灯";
+      const tierClass = signalColor === "red" ? "wbr-tier-red" : signalColor === "yellow" ? "wbr-tier-yellow" : "wbr-tier-gray";
+      const rightWrap = document.createElement("span");
+      rightWrap.className = "wbr-matrix-right";
+      const tierSpan = document.createElement("span");
+      tierSpan.className = `wbr-tier-tag ${tierClass}`;
+      tierSpan.textContent = tierLabel;
+      rightWrap.appendChild(tierSpan);
+
       if (entry.isCustom) {
         const del = document.createElement("button");
         del.type = "button";
@@ -376,13 +433,9 @@
           await saveState(Engine.normalizeState({ ...state, customFeatures: nextCustom }));
           showToast(`已删除 ${entry.screenName}`);
         });
-        box.appendChild(del);
-      } else {
-        const tier = document.createElement("span");
-        tier.className = `wbr-tier-tag ${isCoreEntry ? "wbr-tier-core" : "wbr-tier-pan"}`;
-        tier.textContent = isCoreEntry ? "核心" : "伴生";
-        box.appendChild(tier);
+        rightWrap.appendChild(del);
       }
+      box.appendChild(rightWrap);
       matrixWrap.appendChild(box);
     }
   }
@@ -705,12 +758,11 @@
     }
 
     document.getElementById("wbr-save-prefs-btn").addEventListener("click", async () => {
-      const strictSharedEl = document.getElementById("wbr-cfg-strict-shared");
       const next = Engine.normalizeState({
         ...state,
         muteDefaultMode: document.getElementById("wbr-cfg-default-mode").value,
         exemptFollowedUsers: document.getElementById("wbr-cfg-exempt-followed").checked,
-        strictSharedExemption: strictSharedEl ? strictSharedEl.checked : false,
+        strictSharedExemption: false,
         confirmBeforeBlock: document.getElementById("wbr-cfg-confirm-block").checked,
         hoverAutoCheck: document.getElementById("wbr-cfg-hover-auto").checked,
         autoScanViewport: document.getElementById("wbr-cfg-autoscan").checked,
@@ -724,8 +776,8 @@
     document.getElementById("wbr-save-adv-btn").addEventListener("click", async () => {
       const next = Engine.normalizeState({
         ...state,
-        warnThreshold: Number(document.getElementById("wbr-cfg-warn").value) || 3.1,
-        highThreshold: Number(document.getElementById("wbr-cfg-high").value) || 4.7,
+        warnThreshold: Number(document.getElementById("wbr-cfg-warn").value) || 2.85,
+        highThreshold: Number(document.getElementById("wbr-cfg-high").value) || 4.5,
         followScanMaxPages: Number(document.getElementById("wbr-cfg-scan-pages").value) || 9,
         cacheTtlDays: Number(document.getElementById("wbr-cfg-cache-days").value) || 7
       });
@@ -747,6 +799,9 @@
       const screenName = Engine.normalizeText(document.getElementById("wbr-feat-name").value);
       const aliasesRaw = Engine.normalizeText(document.getElementById("wbr-feat-aliases").value);
       const category = document.getElementById("wbr-feat-cat").value;
+      const tierSel = document.getElementById("wbr-feat-tier");
+      const tier = tierSel ? tierSel.value : "T1";
+      const weight = tier === "T1" ? 1.0 : tier === "T2" ? 0.8 : 0.35;
       if (!screenName) {
         showToast("请输入博主昵称", true);
         return;
@@ -759,7 +814,8 @@
           screenName,
           aliases,
           category,
-          weight: 1
+          tier,
+          weight
         }
       ];
       await saveState(Engine.normalizeState({ ...state, customFeatures: nextCustom }));

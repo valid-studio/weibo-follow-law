@@ -51,6 +51,16 @@
         : "悬停用户名按需查成分，或点击下方按钮扫描";
     }
 
+    const modelTextEl = document.getElementById("wbr-pop-model-text");
+    if (modelTextEl) {
+      const presetId = Engine.detectSensitivityPreset(currentState);
+      const preset = Engine.SENSITIVITY_PRESETS[presetId];
+      const presetLabel = preset ? `${preset.label}档` : "自定义档";
+      const featCount = Engine.getActiveFeatureMatrix(currentState).length;
+      const catCount = Object.keys(Engine.CATEGORY_META).filter((k) => currentState.enabledCategories[k] !== false).length;
+      modelTextEl.textContent = `${presetLabel} · ${featCount} 特征 · ${catCount}/9 板块`;
+    }
+
     const dashBtn = document.getElementById("wbr-btn-dashboard");
     if (dashBtn) {
       dashBtn.textContent = `屏蔽名单 (${currentState.mutedUsers.length}) · 设置`;

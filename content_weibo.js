@@ -940,7 +940,7 @@
       helpBtn.type = "button";
       helpBtn.className = "wbr-popover-help";
       helpBtn.textContent = "?";
-      helpBtn.title = "规则与防误伤说明：单人权重低于预警线（标准 3.1 分），点击打开设置页";
+      helpBtn.title = "规则与防误伤说明：红黄灰三层源头分层（标准预警 2.85 分），单凭灰灯永不预警，点击打开设置页";
       helpBtn.setAttribute("aria-label", "规则与设置");
       helpBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -1082,8 +1082,15 @@
       const summary = doc.createElement("div");
       summary.className = "wbr-popover-summary";
       const topCats = getTopCategoryShorts(data.categoryCounts, 2);
+      const hitList = Array.isArray(data.hitItems) ? data.hitItems : [];
+      const tc = data.tierCounts || {
+        T1: hitList.filter((x) => x.tier === "T1").length,
+        T2: hitList.filter((x) => x.tier === "T2").length,
+        T3: hitList.filter((x) => x.tier === "T3").length
+      };
+      const isGrayOnly = Boolean(data.isGrayOnly || (data.hitCount > 0 && tc.T1 === 0 && tc.T2 === 0 && tc.T3 > 0));
       if (data._isSelfPlaceholder) {
-        summary.textContent = `属于「${data.selfCategoryFull || data.selfCategoryLabel}」特征源账号`;
+        summary.textContent = `属于「${data.selfCategoryFull || data.selfCategoryLabel}」${data.selfTier === "T1" ? "红灯核心" : ""}特征源账号`;
       } else if (data._isMutedPlaceholder) {
         summary.textContent = `已在屏蔽名单中（${data.mutedReason || "手动屏蔽"}）`;
       } else if (isVisitorSim) {
@@ -1091,6 +1098,8 @@
           summary.textContent = "关注列表不可见，访客视角无法查看";
         } else if (!data.hitCount || data.hitCount <= 0) {
           summary.textContent = "访客视角：近期公开关注无明显特征重合";
+        } else if (isGrayOnly && data.level !== "warn" && data.level !== "high") {
+          summary.textContent = `访客视角：仅命中 ${data.hitCount} 位灰灯伴生源 · 未达预警线（单灰不预警）`;
         } else if (data.level !== "warn" && data.level !== "high") {
           const prob = data.probability || Engine.computeProbabilityFromScore(data.score ?? data.hitCount, data.hitCount);
           summary.textContent = `访客视角：未达预警线（重合 ${data.hitCount} 位 · 得分 ${data.score ?? 0} · 特征倾向 ${prob}%）`;
@@ -1111,6 +1120,8 @@
         summary.textContent = "对方隐藏了关注列表";
       } else if (!data.hitCount || data.hitCount <= 0) {
         summary.textContent = "近期公开关注无明显特征重合";
+      } else if (isGrayOnly && data.level !== "warn" && data.level !== "high") {
+        summary.textContent = `仅命中 ${data.hitCount} 位灰灯伴生源 · 未达预警线（单灰不预警）`;
       } else if (data.level !== "warn" && data.level !== "high") {
         summary.textContent = `未达预警线（重合 ${data.hitCount} 位 · 得分 ${data.score ?? 0}）`;
       } else {
@@ -1128,21 +1139,11 @@
         const followers = Engine.formatCompactCount(data.followersCount);
         const friends = Engine.formatCompactCount(data.friendsCount);
         const scoreText = data.score !== undefined ? data.score : (data.hitCount || 0);
-        const hitList = Array.isArray(data.hitItems) ? data.hitItems : [];
-        const exemptSharedCnt = hitList.filter((x) => x.sharedWithViewer && x.sharedExempt !== false).length;
-        const coreSharedCnt = hitList.filter((x) => x.sharedWithViewer && x.sharedExempt === false).length;
-        let sharedSuffix = "";
-        if (!isVisitorSim && (exemptSharedCnt > 0 || coreSharedCnt > 0)) {
-          if (exemptSharedCnt > 0 && coreSharedCnt > 0) {
-            sharedSuffix = ` · 共同关注 ${exemptSharedCnt} 免计/${coreSharedCnt} 核心计分`;
-          } else if (coreSharedCnt > 0) {
-            sharedSuffix = ` · 含 ${coreSharedCnt} 位共同关注核心(保留计分)`;
-          } else {
-            sharedSuffix = ` · 含 ${exemptSharedCnt} 位共同关注免计`;
-          }
-        }
+        const tierSuffix = data.hitCount > 0 ? ` · 红${tc.T1} 黄${tc.T2} 灰${tc.T3}` : "";
+        const sharedCnt = !isVisitorSim ? hitList.filter((x) => x.sharedWithViewer).length : 0;
+        const sharedSuffix = sharedCnt > 0 ? ` · 含 ${sharedCnt} 位您也关注(客观计分)` : "";
         if (isVisitorSim) {
-          meta.textContent = `粉丝 ${followers} · 关注 ${friends} · 已检 ${data.scannedCount || 0} 位 · 真实得分 ${scoreText}（仅自测参考）`;
+          meta.textContent = `粉丝 ${followers} · 关注 ${friends} · 已检 ${data.scannedCount || 0} 位${tierSuffix} · 真实得分 ${scoreText}（仅自测参考）`;
         } else if (data.exemptReason === "self") {
           meta.textContent = data.fastSkippedExempt
             ? `粉丝 ${followers} · 关注 ${friends} · 本人默认免预警`
@@ -1150,9 +1151,9 @@
         } else if (data.fastSkippedExempt) {
           meta.textContent = `粉丝 ${followers} · 关注 ${friends} · 已快速豁免`;
         } else if (data.scanMode === "fast_clean" || data.scanMode === "fast_high") {
-          meta.textContent = `粉丝 ${followers} · 关注 ${friends} · 快筛 ${data.scannedCount || 0} 位 · 得分 ${scoreText}${sharedSuffix}`;
+          meta.textContent = `粉丝 ${followers} · 关注 ${friends} · 快筛 ${data.scannedCount || 0} 位${tierSuffix} · 得分 ${scoreText}${sharedSuffix}`;
         } else {
-          meta.textContent = `粉丝 ${followers} · 关注 ${friends} · 已检 ${data.scannedCount || 0} 位 · 得分 ${scoreText}${sharedSuffix}`;
+          meta.textContent = `粉丝 ${followers} · 关注 ${friends} · 已检 ${data.scannedCount || 0} 位${tierSuffix} · 得分 ${scoreText}${sharedSuffix}`;
         }
         pop.appendChild(meta);
       }
@@ -1163,40 +1164,75 @@
         const cats = doc.createElement("div");
         cats.className = "wbr-popover-cats";
         for (const [cid, count] of activeCats) {
-          const cMeta = Engine.CATEGORY_META[cid] || { shortLabel: cid };
+          const cMeta = Engine.CATEGORY_META[cid] || { shortLabel: cid, color: "#64748b" };
           const chip = doc.createElement("span");
           chip.className = "wbr-cat-chip";
-          chip.textContent = `${cMeta.shortLabel} ${count} 位`;
+          const cDot = doc.createElement("span");
+          cDot.className = "wbr-cat-dot";
+          cDot.style.backgroundColor = cMeta.color || "#64748b";
+          const cTxt = doc.createElement("span");
+          cTxt.textContent = `${cMeta.shortLabel} ${count} 位`;
+          chip.append(cDot, cTxt);
           cats.appendChild(chip);
         }
         pop.appendChild(cats);
       }
 
-      if (Array.isArray(data.hitItems) && data.hitItems.length > 0) {
-        const hits = doc.createElement("div");
-        hits.className = "wbr-popover-hits";
-        for (const item of data.hitItems) {
+      if (hitList.length > 0) {
+        const buildHitPill = (item) => {
           const pill = doc.createElement("span");
-          const isSharedExempt = Boolean(item.sharedWithViewer && item.sharedExempt !== false);
-          const isSharedCore = Boolean(item.sharedWithViewer && item.sharedExempt === false);
-          if (isSharedExempt) {
-            pill.className = "wbr-hit-pill wbr-hit-pill-shared";
-            pill.textContent = `${item.name} · 共同免计`;
-            pill.title = "您也关注的泛话题/股评特征，默认不计入倾向分";
-          } else if (isSharedCore) {
-            pill.className = "wbr-hit-pill wbr-hit-pill-shared-core";
-            pill.textContent = `${item.name} · 您也关注`;
-            pill.title = `高纯度核心特征（权重 ${item.weight ?? 1}），默认保留计分；可在设置页开启「严格同圈豁免」`;
-          } else {
-            pill.className = "wbr-hit-pill";
-            pill.textContent = item.viaAlias
-              ? `${item.name} (${item.viaAlias}) · ${item.categoryLabel}`
-              : `${item.name} · ${item.categoryLabel}`;
-            pill.title = `特征权重 ${item.weight ?? 1}`;
+          const { tier, signalColor } = Engine.inferSignalTier(item.weight, item.tier, item.signalColor);
+          const colorCls = signalColor === "red"
+            ? "wbr-hit-pill-red"
+            : signalColor === "yellow"
+              ? "wbr-hit-pill-yellow"
+              : "wbr-hit-pill-gray";
+          pill.className = `wbr-hit-pill ${colorCls}`;
+          const dot = doc.createElement("span");
+          dot.className = `wbr-hit-dot wbr-hit-dot-${signalColor}`;
+          const tierName = tier === "T1" ? "红灯" : tier === "T2" ? "黄灯" : "灰灯";
+          const aliasPart = item.viaAlias ? ` (${item.viaAlias})` : "";
+          const sharedPart = item.sharedWithViewer ? " · 您也关注" : "";
+          const txt = doc.createElement("span");
+          txt.textContent = `${item.name}${aliasPart} · ${item.categoryLabel}${sharedPart}`;
+          pill.title = `${tierName}特征 · 权重 ${item.weight ?? 1}${item.sharedWithViewer ? " · 您也关注（客观计分）" : ""}`;
+          pill.append(dot, txt);
+          return pill;
+        };
+
+        const primaryItems = hitList.filter((x) => {
+          const { tier } = Engine.inferSignalTier(x.weight, x.tier, x.signalColor);
+          return tier === "T1" || tier === "T2";
+        });
+        const grayItems = hitList.filter((x) => {
+          const { tier } = Engine.inferSignalTier(x.weight, x.tier, x.signalColor);
+          return tier === "T3";
+        });
+
+        if (primaryItems.length > 0) {
+          const hits = doc.createElement("div");
+          hits.className = "wbr-popover-hits";
+          for (const item of primaryItems) {
+            hits.appendChild(buildHitPill(item));
           }
-          hits.appendChild(pill);
+          pop.appendChild(hits);
         }
-        pop.appendChild(hits);
+
+        if (grayItems.length > 0) {
+          const grayDetails = doc.createElement("details");
+          grayDetails.className = "wbr-gray-collapse";
+          grayDetails.setAttribute("data-wbr-gray-collapse", "1");
+          const graySum = doc.createElement("summary");
+          graySum.textContent = `灰灯伴生源 (${grayItems.length} 位 · 泛媒体/跨界大V，默认折叠)`;
+          grayDetails.appendChild(graySum);
+          const grayHits = doc.createElement("div");
+          grayHits.className = "wbr-popover-hits";
+          for (const item of grayItems) {
+            grayHits.appendChild(buildHitPill(item));
+          }
+          grayDetails.appendChild(grayHits);
+          pop.appendChild(grayDetails);
+        }
       }
 
       if (!data._isSelfPlaceholder && !data._isMutedPlaceholder && ((data.hitCount || 0) > 0 || isVisitorSim)) {
@@ -1339,6 +1375,12 @@
 
     function getBadgeAppearance(result, runtimeEntry = null, st = state) {
       if (result) {
+        const tc = result.tierCounts || {
+          T1: (result.hitItems || []).filter((x) => x.tier === "T1").length,
+          T2: (result.hitItems || []).filter((x) => x.tier === "T2").length,
+          T3: (result.hitItems || []).filter((x) => x.tier === "T3").length
+        };
+        const isGrayOnly = Boolean(result.isGrayOnly || (result.hitCount > 0 && tc.T1 === 0 && tc.T2 === 0 && tc.T3 > 0));
         if ((result.level === "high" || result.level === "warn") && !result.hiddenFollowing && !result.exemptReason && result.hitCount > 0) {
           const activeCats = Object.entries(result.categoryCounts || {})
             .filter(([, count]) => count > 0)
@@ -1348,11 +1390,12 @@
             ? (Engine.CATEGORY_META[topCatId] && Engine.CATEGORY_META[topCatId].shortLabel) || topCatId
             : "";
           const prob = result.probability || Engine.computeProbabilityFromScore(result.score ?? result.hitCount, result.hitCount);
+          const tierTip = `红${tc.T1} · 黄${tc.T2} · 灰${tc.T3} · 点击查看明细`;
           if (result.level === "high") {
             return {
               className: "wbr-badge wbr-badge-high",
               text: `定律 ${prob}% · ${result.hitCount}`,
-              title: "点击查看关注列表定律匹配明细"
+              title: tierTip
             };
           }
           const label = topCat && activeCats.length === 1
@@ -1361,7 +1404,15 @@
           return {
             className: "wbr-badge wbr-badge-warn",
             text: label,
-            title: "点击查看关注列表定律匹配明细"
+            title: tierTip
+          };
+        }
+
+        if (isGrayOnly && !result.hiddenFollowing && !result.exemptReason && result.hitCount > 0) {
+          return {
+            className: "wbr-badge wbr-badge-gray",
+            text: `灰 ${result.hitCount}`,
+            title: `仅命中 ${result.hitCount} 位灰灯伴生源（泛媒体/跨界大V），未触发预警，点击查看`
           };
         }
 
@@ -1757,6 +1808,7 @@
                 uid: u.uid,
                 screenName: u.screenName,
                 _isSelfPlaceholder: true,
+                selfTier: sh.tier,
                 selfCategoryLabel: sh.categoryLabel,
                 selfCategoryFull: sh.categoryFullLabel,
                 hitItems: [],
@@ -3070,7 +3122,10 @@
       if (r.exemptReason === "following") return `${prefix} · 已关注免标警`;
       if (r.exemptReason === "org_verified") return `${prefix} · 官方蓝V机构号免标警`;
       if (r.hiddenFollowing) return `${prefix} · 对方隐藏了关注列表`;
-      if (r.hitCount > 0) return `${prefix} · 未达预警（重合 ${r.hitCount} 位泛圈层号）`;
+      const tc = r.tierCounts || {};
+      const isGrayOnly = Boolean(r.isGrayOnly || (r.hitCount > 0 && tc.T1 === 0 && tc.T2 === 0 && tc.T3 > 0));
+      if (isGrayOnly && r.hitCount > 0) return `${prefix} · 仅命中 ${r.hitCount} 位灰灯伴生源（未预警）`;
+      if (r.hitCount > 0) return `${prefix} · 未达预警（重合 ${r.hitCount} 位）`;
       return `${prefix} · 未发现明显倾向`;
     }
 
@@ -3124,8 +3179,13 @@
           const info = doc.createElement("span");
           info.style.flex = "1";
           const hitPreview = (r.hitItems || []).slice(0, 4).map((x) => x.name).join("、");
+          const tc = r.tierCounts || {
+            T1: (r.hitItems || []).filter((x) => x.tier === "T1").length,
+            T2: (r.hitItems || []).filter((x) => x.tier === "T2").length,
+            T3: (r.hitItems || []).filter((x) => x.tier === "T3").length
+          };
           const levelTag = r.level === "high" ? "定律" : "倾向";
-          info.textContent = `@${r.screenName || r.uid} · ${levelTag} ${r.probability || 0}% / 命中 ${r.hitCount} 位${hitPreview ? ` (${hitPreview})` : ""}`;
+          info.textContent = `@${r.screenName || r.uid} · ${levelTag} ${r.probability || 0}% / 红${tc.T1}黄${tc.T2}灰${tc.T3}${hitPreview ? ` (${hitPreview})` : ""}`;
 
           row.append(cb, info);
           listEl.appendChild(row);
@@ -3881,22 +3941,39 @@
         }
         if ((cached.level === "high" || cached.level === "warn") && !cached.hiddenFollowing && cached.hitCount > 0) {
           const prob = cached.probability || Engine.computeProbabilityFromScore(cached.score ?? cached.hitCount, cached.hitCount);
+          const tc = cached.tierCounts || {
+            T1: (cached.hitItems || []).filter((x) => x.tier === "T1").length,
+            T2: (cached.hitItems || []).filter((x) => x.tier === "T2").length,
+            T3: (cached.hitItems || []).filter((x) => x.tier === "T3").length
+          };
           btn.className = cached.level === "high" ? "wbr-usercard-btn is-high" : "wbr-usercard-btn is-warn";
           setBtnIconLabel(
             btn,
             "alert",
             cached.level === "high"
-              ? `显著倾向 ${prob}% · 命中 ${cached.hitCount} 位`
-              : `倾向提示 ${prob}% · 命中 ${cached.hitCount} 位`,
+              ? `显著倾向 ${prob}% · 红${tc.T1}黄${tc.T2}灰${tc.T3}`
+              : `倾向提示 ${prob}% · 红${tc.T1}黄${tc.T2}灰${tc.T3}`,
             12
           );
-          btn.title = "点击查看关注列表倾向参考明细";
+          btn.title = `命中 ${cached.hitCount} 位（红${tc.T1} · 黄${tc.T2} · 灰${tc.T3}），点击查看详情`;
           return;
         }
         if (cached.hiddenFollowing) {
           btn.className = "wbr-usercard-btn is-checked";
           btn.textContent = "已隐藏关注列表 · 详情";
           btn.title = "对方隐藏了关注列表，点击查看详情";
+          return;
+        }
+        const tcLow = cached.tierCounts || {
+          T1: (cached.hitItems || []).filter((x) => x.tier === "T1").length,
+          T2: (cached.hitItems || []).filter((x) => x.tier === "T2").length,
+          T3: (cached.hitItems || []).filter((x) => x.tier === "T3").length
+        };
+        const isGrayOnlyLow = Boolean(cached.isGrayOnly || (cached.hitCount > 0 && tcLow.T1 === 0 && tcLow.T2 === 0 && tcLow.T3 > 0));
+        if (isGrayOnlyLow && cached.hitCount > 0) {
+          btn.className = "wbr-usercard-btn is-gray";
+          setBtnIconLabel(btn, "check", `灰灯参考 · 命中 ${cached.hitCount} 位`, 12);
+          btn.title = "仅命中灰灯伴生源，未达预警线，点击查看折叠明细";
           return;
         }
         btn.className = "wbr-usercard-btn is-checked";
@@ -4738,6 +4815,8 @@
       isDecorativeUserLink,
       resolveHoverTargetFromNode,
       getBadgeAppearance,
+      openDetailPopover,
+      syncUserCardBtnUi,
       startObserver,
       getPageRegistry: () => pageRegistry,
       getState: () => state

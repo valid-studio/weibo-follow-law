@@ -199,6 +199,37 @@ body {
   color: #64748b;
 }
 
+.wbr-model-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed #e2e8f0;
+  font-size: 11px;
+  color: #475569;
+}
+
+.wbr-tier-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.wbr-tier-dots i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+
+.wbr-tier-dots .dot-red { background: #dc2626; }
+.wbr-tier-dots .dot-yellow { background: #d97706; margin-left: 3px; }
+.wbr-tier-dots .dot-gray { background: #94a3b8; margin-left: 3px; }
+
 .wbr-pop-primary {
   display: flex;
 }

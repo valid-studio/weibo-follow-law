@@ -1,6 +1,6 @@
 # 微博关注列表定律 · 隐私权政策 (Privacy Policy)
 
-**生效日期 / Effective Date**: 2026-11-24  
+**生效日期 / Effective Date**: 2026-12-02  
 **适用产品 / Extension Name**: 微博关注列表定律 (Weibo Follow Law Chrome Extension)  
 **开源仓库 / Source Repository**: https://github.com/valid-studio/weibo-follow-law
 

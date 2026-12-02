@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Weibo Follow Law - Feature Screening, Dual-Source Weight Calibration, and Scoring Reference Script.
+Weibo Follow Law (v1.6.0) - Feature Screening, Dual-Source Weight Calibration, and RYG Scoring Reference Script.
 
 Zero external dependencies (Python 3 standard library only).
 Privacy note: All inputs and outputs should use anonymized sample IDs. Built-in --demo mode uses
@@ -15,7 +15,7 @@ Input JSON schema (--input):
     { "id": "demo_baseline_1", "friends_count": 310, "following": ["demo_utility_bot"] }
   ],
   "accounts_meta": {
-    "demo_kol_a": { "name": "demo_kol_a", "category": "politics", "followers_count": 650000 },
+    "demo_kol_a": { "name": "demo_kol_a", "category": "hard_politics", "followers_count": 650000 },
     "demo_utility_bot": { "name": "demo_utility_bot", "category": "utility", "followers_count": 15000000 }
   }
 }
@@ -29,14 +29,24 @@ import math
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set
 
-VALID_CATEGORIES = ("politics", "social", "tech_acg", "stock", "military", "overseas")
+VALID_CATEGORIES = (
+    "hard_politics",
+    "geopolitics",
+    "military",
+    "macro_tech_econ",
+    "law_civic",
+    "history_culture",
+    "overseas_life",
+    "social_commentary",
+    "acg_game",
+)
 
 SENSITIVITY_PRESETS: Dict[str, Dict[str, float]] = {
-    "loose": {"warn": 3.9, "high": 5.6, "max_pages": 7},
-    "standard": {"warn": 3.1, "high": 4.7, "max_pages": 9},
-    "strict": {"warn": 2.5, "high": 4.1, "max_pages": 10},
+    "loose": {"warn": 3.25, "high": 5.00, "max_pages": 7},
+    "standard": {"warn": 2.85, "high": 4.50, "max_pages": 9},
+    "strict": {"warn": 2.50, "high": 4.00, "max_pages": 10},
 }
 
 
@@ -81,6 +91,15 @@ def extract_following_ids(sample: Dict[str, Any]) -> Set[str]:
     return seen
 
 
+def assign_signal_tier(weight: float, raw_b_rate: float, followers_count: int) -> str:
+    """Assign Red (T1), Yellow (T2), or Gray (T3) source tier."""
+    if weight >= 0.96 and raw_b_rate <= 0.02 and followers_count < 8_000_000:
+        return "T1"
+    if weight >= 0.60 and raw_b_rate <= 0.05 and followers_count < 12_000_000:
+        return "T2"
+    return "T3"
+
+
 def calibrate_feature_weights(
     dataset: Dict[str, Any],
     *,
@@ -89,12 +108,13 @@ def calibrate_feature_weights(
     min_target_rate: float = 0.08,
     baseline_exclusion_rate: float = 0.25,
     min_net_enrichment: float = 0.04,
-    lor_scale: float = 0.38,
-    min_weight: float = 0.15,
-    max_weight: float = 1.28,
+    lor_scale: float = 0.34,
+    min_weight: float = 0.20,
+    max_weight: float = 1.15,
 ) -> Dict[str, Any]:
     """
-    Screen candidate feature accounts and compute dual-source calibrated weights.
+    Screen candidate feature accounts, compute dual-source calibrated weights,
+    and assign Red/Yellow/Gray tiers.
     """
     targets = dataset.get("targets", []) or []
     baselines = dataset.get("baselines", []) or []
@@ -127,7 +147,7 @@ def calibrate_feature_weights(
         c_b = baseline_counts[acc_id]
         meta = accounts_meta.get(acc_id, {}) or {}
         name = str(meta.get("name") or acc_id)
-        category = str(meta.get("category") or "politics")
+        category = str(meta.get("category") or "hard_politics")
         followers_count = int(meta.get("followers_count") or 100_000)
         is_utility = bool(meta.get("is_utility", False))
 
@@ -140,7 +160,6 @@ def calibrate_feature_weights(
         p_b_eff = max(p_b_obs, p_b_pop)
         net_enrichment = p_t - p_b_eff
 
-        # Route universal utility / high-baseline public accounts into baseline exclusions
         if is_utility or raw_b_rate >= baseline_exclusion_rate or (c_t >= min_target_count and p_b_obs >= p_t):
             baseline_exclusions.append(
                 {
@@ -155,29 +174,31 @@ def calibrate_feature_weights(
             )
             continue
 
-        # Minimum target support & positive net enrichment check
         if c_t < min_target_count or raw_t_rate < min_target_rate or net_enrichment < min_net_enrichment:
             dropped_candidates += 1
             continue
 
         if category not in VALID_CATEGORIES:
-            category = "politics"
+            category = "hard_politics"
 
         lor = logit(p_t) - logit(p_b_eff)
         if lor <= 0:
             dropped_candidates += 1
             continue
 
-        # Support shrinkage gently damps very low target counts
         support_shrink = c_t / (c_t + 2.0)
         raw_weight = lor * lor_scale * (0.85 + 0.15 * support_shrink)
         weight = round(clamp(raw_weight, min_weight, max_weight), 2)
+        tier = assign_signal_tier(weight, raw_b_rate, followers_count)
+        signal_color = {"T1": "red", "T2": "yellow", "T3": "gray"}[tier]
 
         feature_matrix.append(
             {
                 "id": acc_id,
                 "name": name,
                 "category": category,
+                "tier": tier,
+                "signal_color": signal_color,
                 "weight": weight,
                 "followers_count": followers_count,
                 "target_count": c_t,
@@ -192,7 +213,8 @@ def calibrate_feature_weights(
             }
         )
 
-    feature_matrix.sort(key=lambda x: (-x["weight"], -x["net_enrichment"], x["id"]))
+    tier_order = {"T1": 0, "T2": 1, "T3": 2}
+    feature_matrix.sort(key=lambda x: (tier_order[x["tier"]], -x["weight"], -x["net_enrichment"], x["id"]))
     baseline_exclusions.sort(key=lambda x: (-x["baseline_rate"], x["id"]))
 
     return {
@@ -201,6 +223,7 @@ def calibrate_feature_weights(
             "n_baseline": n_baseline,
             "total_unique_candidates": len(all_candidates),
             "selected_features": len(feature_matrix),
+            "tier_counts": dict(Counter(f["tier"] for f in feature_matrix)),
             "baseline_exclusions": len(baseline_exclusions),
             "dropped_candidates": dropped_candidates,
         },
@@ -210,10 +233,10 @@ def calibrate_feature_weights(
 
 
 def compute_probability_from_score(score: float, effective_hit_count: int) -> int:
-    """Exact mirror of computeProbabilityFromScore in shared/radar_engine.js."""
+    """Exact mirror of computeProbabilityFromScore in shared/radar_engine.js (v1.6.0)."""
     if effective_hit_count <= 0 or score <= 0:
         return 0
-    p = 100.0 / (1.0 + math.exp(-1.35 * (score - 2.95)))
+    p = 100.0 / (1.0 + math.exp(-1.35 * (score - 2.75)))
     return max(1, min(99, round(p)))
 
 
@@ -225,11 +248,11 @@ def evaluate_following(
     friends_count: int = 200,
     preset: str = "standard",
     shared_viewer_ids: Optional[Set[str]] = None,
-    strict_shared_exemption: bool = False,
     exempt_reason: str = "",
 ) -> Dict[str, Any]:
     """
-    Exact Python mirror of evaluateFollowing() in shared/radar_engine.js (v1.5.5).
+    Exact Python mirror of evaluateFollowing() in shared/radar_engine.js (v1.6.0).
+    Implements Red/Yellow/Gray 3-tier scoring and objective scoring (sharedExempt = False).
     """
     thresholds = SENSITIVITY_PRESETS.get(preset, SENSITIVITY_PRESETS["standard"])
     warn_th = thresholds["warn"]
@@ -247,71 +270,83 @@ def evaluate_following(
         feat = feature_map.get(acc_id)
         if not feat or acc_id in hits_by_id:
             continue
-        shared = acc_id in shared_set
         w = float(feat["weight"])
-        is_core = feat["category"] != "stock" and w >= 0.85
-        shared_exempt = shared and (strict_shared_exemption or not is_core)
+        tier = str(feat.get("tier") or ("T1" if w >= 0.96 else ("T2" if w >= 0.60 else "T3")))
+        signal_color = {"T1": "red", "T2": "yellow", "T3": "gray"}.get(tier, "gray")
         hits_by_id[acc_id] = {
             "id": acc_id,
             "name": feat["name"],
             "category": feat["category"],
+            "tier": tier,
+            "signal_color": signal_color,
             "weight": w,
-            "is_core": is_core,
-            "effective_weight": 0.0 if shared_exempt else w,
-            "shared_with_viewer": shared,
-            "shared_exempt": shared_exempt,
+            "effective_weight": w,
+            "shared_with_viewer": acc_id in shared_set,
+            "shared_exempt": False,
         }
 
-    hit_items = sorted(hits_by_id.values(), key=lambda x: -x["weight"])
-    by_category: Dict[str, List[float]] = defaultdict(list)
-    non_stock_cats: Set[str] = set()
-    max_non_stock_weight = 0.0
+    tier_rank = {"T1": 0, "T2": 1, "T3": 2}
+    hit_items = sorted(hits_by_id.values(), key=lambda x: (tier_rank.get(x["tier"], 9), -x["weight"]))
+
+    t1_by_cat: Dict[str, List[float]] = defaultdict(list)
+    t2_by_cat: Dict[str, List[float]] = defaultdict(list)
+    t3_by_cat: Dict[str, List[float]] = defaultdict(list)
+    red_count = 0
+    yellow_count = 0
+    gray_count = 0
+    yellow_categories: Set[str] = set()
 
     for item in hit_items:
         ew = item["effective_weight"]
         if ew <= 0:
             continue
         cat = item["category"]
-        by_category[cat].append(ew)
-        if cat != "stock":
-            non_stock_cats.add(cat)
-            if ew > max_non_stock_weight:
-                max_non_stock_weight = ew
-
-    core_sum = 0.0
-    pan_sum = 0.0
-    stock_sum = 0.0
-
-    for cat, weights in by_category.items():
-        weights.sort(reverse=True)
-        if cat == "stock":
-            mults = (1.0, 0.60, 0.35)
-            sc = 0.0
-            for idx, w in enumerate(weights):
-                m = mults[idx] if idx < len(mults) else 0.20
-                sc += w * m
-            stock_sum = min(0.70, sc)
+        if item["tier"] == "T1":
+            t1_by_cat[cat].append(ew)
+            red_count += 1
+        elif item["tier"] == "T2":
+            t2_by_cat[cat].append(ew)
+            yellow_categories.add(cat)
+            yellow_count += 1
         else:
-            for idx, w in enumerate(weights):
-                m = 1.0 if idx < 2 else (0.82 if idx == 2 else 0.65)
-                eff_w = w * m
-                if w >= 0.85:
-                    core_sum += eff_w
-                else:
-                    pan_sum += eff_w
+            t3_by_cat[cat].append(ew)
+            gray_count += 1
 
-    pan_total = pan_sum + stock_sum
-    pan_effective = 1.85 * math.log(1.0 + pan_total / 1.85)
-    raw_score = core_sum + pan_effective
+    red_sum = 0.0
+    for weights in t1_by_cat.values():
+        weights.sort(reverse=True)
+        for idx, w in enumerate(weights):
+            m = 1.0 if idx < 2 else (0.85 if idx == 2 else 0.70)
+            red_sum += w * m
+
+    yellow_raw = 0.0
+    for weights in t2_by_cat.values():
+        weights.sort(reverse=True)
+        for idx, w in enumerate(weights):
+            m = 1.0 if idx == 0 else (0.88 if idx == 1 else (0.72 if idx == 2 else 0.58))
+            yellow_raw += w * m
+
+    gray_raw = 0.0
+    for weights in t3_by_cat.values():
+        weights.sort(reverse=True)
+        for idx, w in enumerate(weights):
+            m = 1.0 if idx == 0 else (0.70 if idx == 1 else 0.50)
+            gray_raw += w * m
 
     eff_friends = max(int(friends_count or 0), len(following_ids))
-    denom = 1.0 + 0.28 * max(0.0, math.log(max(eff_friends, 150) / 350.0))
-    # Asymmetric damping (v1.5.5): denom only damps pan-topic/stock layer, never dilutes core anchors
-    score = (core_sum + pan_effective / denom) if (core_sum > 0 or pan_effective > 0) else 0.0
+    log_ratio = max(0.0, math.log(max(eff_friends, 150) / 350.0))
 
-    # Specificity Gate
-    if score > 0 and max_non_stock_weight < 0.78 and len(non_stock_cats) < 3:
-        score = min(score, max(0.0, warn_th - 0.15))
+    yellow_sat = 2.8 * math.log(1.0 + yellow_raw / 2.8) if yellow_raw > 0 else 0.0
+    gray_sat = 0.80 * math.log(1.0 + gray_raw / 0.80) if gray_raw > 0 else 0.0
+    yellow_eff = yellow_sat / (1.0 + 0.10 * log_ratio) if yellow_raw > 0 else 0.0
+    gray_eff = gray_sat / (1.0 + 0.35 * log_ratio) if gray_raw > 0 else 0.0
+
+    raw_score = red_sum + yellow_sat + gray_sat
+    score = red_sum + yellow_eff + gray_eff
+
+    # Specificity Gate: pure Gray or shallow Yellow without any Red anchor cannot cross warnThreshold
+    if score > 0 and red_count == 0 and not (yellow_count >= 4 and len(yellow_categories) >= 3):
+        score = min(score, max(0.0, warn_th - 0.20))
     score = round(score, 2)
 
     effective_hit_count = sum(1 for item in hit_items if item["effective_weight"] > 0)
@@ -333,9 +368,11 @@ def evaluate_following(
         "excluded_count": excluded_count,
         "matched_count": len(hit_items),
         "effective_hit_count": effective_hit_count,
-        "core_sum": round(core_sum, 3),
-        "pan_effective": round(pan_effective, 3),
-        "denom": round(denom, 3),
+        "tier_counts": {"T1": red_count, "T2": yellow_count, "T3": gray_count},
+        "is_gray_only": len(hit_items) > 0 and red_count == 0 and yellow_count == 0 and gray_count > 0,
+        "red_sum": round(red_sum, 3),
+        "yellow_eff": round(yellow_eff, 3),
+        "gray_eff": round(gray_eff, 3),
         "raw_score": round(raw_score, 2),
         "score": score,
         "probability": probability,
@@ -350,40 +387,37 @@ def build_synthetic_demo_dataset() -> Dict[str, Any]:
     """
     accounts_meta = {
         "demo_utility_bot": {"name": "demo_utility_bot", "category": "utility", "followers_count": 30_000_000, "is_utility": True},
-        "demo_tech_public": {"name": "demo_tech_public", "category": "tech_acg", "followers_count": 3_500_000},
-        "demo_kol_politics_a": {"name": "demo_kol_politics_a", "category": "politics", "followers_count": 780_000},
-        "demo_kol_politics_b": {"name": "demo_kol_politics_b", "category": "politics", "followers_count": 1_100_000},
-        "demo_kol_overseas_a": {"name": "demo_kol_overseas_a", "category": "overseas", "followers_count": 520_000},
-        "demo_kol_military_a": {"name": "demo_kol_military_a", "category": "military", "followers_count": 640_000},
-        "demo_kol_social_a": {"name": "demo_kol_social_a", "category": "social", "followers_count": 1_800_000},
-        "demo_mega_media": {"name": "demo_mega_media", "category": "politics", "followers_count": 22_000_000},
-        "demo_stock_kol_1": {"name": "demo_stock_kol_1", "category": "stock", "followers_count": 420_000},
-        "demo_stock_kol_2": {"name": "demo_stock_kol_2", "category": "stock", "followers_count": 510_000},
-        "demo_stock_kol_3": {"name": "demo_stock_kol_3", "category": "stock", "followers_count": 380_000},
-        "demo_noise_once": {"name": "demo_noise_once", "category": "social", "followers_count": 90_000},
+        "demo_tech_public": {"name": "demo_tech_public", "category": "macro_tech_econ", "followers_count": 4_500_000},
+        "demo_red_politics": {"name": "demo_red_politics", "category": "hard_politics", "followers_count": 420_000},
+        "demo_red_overseas": {"name": "demo_red_overseas", "category": "overseas_life", "followers_count": 310_000},
+        "demo_red_military": {"name": "demo_red_military", "category": "military", "followers_count": 380_000},
+        "demo_yellow_geopol": {"name": "demo_yellow_geopol", "category": "geopolitics", "followers_count": 1_800_000},
+        "demo_yellow_social": {"name": "demo_yellow_social", "category": "social_commentary", "followers_count": 2_200_000},
+        "demo_yellow_law": {"name": "demo_yellow_law", "category": "law_civic", "followers_count": 1_400_000},
+        "demo_gray_media": {"name": "demo_gray_media", "category": "geopolitics", "followers_count": 22_000_000},
+        "demo_gray_culture": {"name": "demo_gray_culture", "category": "history_culture", "followers_count": 16_000_000},
+        "demo_noise_once": {"name": "demo_noise_once", "category": "social_commentary", "followers_count": 90_000},
     }
 
     targets: List[Dict[str, Any]] = []
     for i in range(1, 31):
         following = ["demo_utility_bot"]
+        if i <= 16:
+            following.append("demo_red_politics")
         if i <= 14:
-            following.append("demo_kol_politics_a")
+            following.append("demo_red_overseas")
+        if i <= 12:
+            following.append("demo_red_military")
         if i <= 11:
-            following.append("demo_kol_overseas_a")
+            following.append("demo_yellow_geopol")
         if i <= 10:
-            following.append("demo_kol_politics_b")
-        if i <= 9:
-            following.append("demo_kol_military_a")
+            following.append("demo_yellow_social")
         if i <= 8:
-            following.append("demo_kol_social_a")
-        if i <= 9:
-            following.append("demo_mega_media")
-        if i <= 8:
-            following.append("demo_stock_kol_1")
+            following.append("demo_yellow_law")
+        if i <= 10:
+            following.append("demo_gray_media")
         if i <= 7:
-            following.append("demo_stock_kol_2")
-        if i <= 6:
-            following.append("demo_stock_kol_3")
+            following.append("demo_gray_culture")
         if i % 5 == 0:
             following.append("demo_tech_public")
         if i == 1:
@@ -391,22 +425,18 @@ def build_synthetic_demo_dataset() -> Dict[str, Any]:
         targets.append({"id": f"demo_target_{i:02d}", "friends_count": 380 + i * 10, "following": following})
 
     baselines: List[Dict[str, Any]] = []
-    for j in range(1, 41):
+    for j in range(1, 51):
         following = []
-        if j <= 28:
+        if j <= 35:
             following.append("demo_utility_bot")
-        if j <= 14:
+        if j <= 18:
             following.append("demo_tech_public")
         if j <= 4:
-            following.append("demo_stock_kol_1")
+            following.append("demo_gray_media")
         if j <= 3:
-            following.append("demo_stock_kol_2")
-        if j <= 3:
-            following.append("demo_stock_kol_3")
-        if j <= 2:
-            following.append("demo_mega_media")
+            following.append("demo_gray_culture")
         if j == 1:
-            following.append("demo_kol_social_a")
+            following.append("demo_yellow_social")
         baselines.append({"id": f"demo_baseline_{j:02d}", "friends_count": 260 + j * 15, "following": following})
 
     return {
@@ -423,10 +453,10 @@ def run_demo() -> None:
     features = result["feature_matrix"]
     exclusions = {x["id"] for x in result["baseline_exclusions"]}
 
-    print("=== Weibo Follow Law: Calibration & Anti-False-Positive Demo (Synthetic Data) ===")
+    print("=== Weibo Follow Law v1.6.0: RYG 3-Tier Calibration & Scoring Demo (Synthetic Data) ===")
     print(
         f"Samples: Target N={summary['n_target']}, Baseline N={summary['n_baseline']} | "
-        f"Selected Features={summary['selected_features']}, "
+        f"Selected Features={summary['selected_features']} ({summary['tier_counts']}), "
         f"Baseline Exclusions={summary['baseline_exclusions']}, "
         f"Dropped={summary['dropped_candidates']}\n"
     )
@@ -438,62 +468,62 @@ def run_demo() -> None:
             f"| Baseline={ex['baseline_count']}/{summary['n_baseline']} ({ex['baseline_rate']:.1%})"
         )
 
-    print("\n2) Calibrated Feature Weights (Dual-source baseline + popularity debiasing):")
-    header = f"   {'Account':20s} {'Cat':9s} {'T_rate':>7s} {'B_obs':>7s} {'B_pop':>7s} {'LOR':>6s} {'Weight':>6s}"
+    print("\n2) Calibrated Feature Weights & RYG Tiers:")
+    header = f"   {'Account':20s} {'Tier':4s} {'Cat':17s} {'T_rate':>7s} {'B_eff':>7s} {'LOR':>6s} {'Weight':>6s}"
     print(header)
     print("   " + "-" * (len(header) - 3))
     for f in features:
         print(
-            f"   {f['name']:20s} {f['category']:9s} {f['target_rate']:7.1%} "
-            f"{f['p_b_obs']:7.1%} {f['p_b_pop']:7.1%} {f['log_odds_ratio']:6.2f} {f['weight']:6.2f}"
+            f"   {f['name']:20s} {f['tier']:4s} {f['category']:17s} {f['target_rate']:7.1%} "
+            f"{f['p_b_eff']:7.1%} {f['log_odds_ratio']:6.2f} {f['weight']:6.2f}"
         )
 
-    print("\n3) User Scoring & Anti-False-Positive Verification (Standard Thresholds: warn=3.1, high=4.7):")
+    print("\n3) User Scoring & Anti-False-Positive Verification (Standard Thresholds: warn=2.85, high=4.50):")
     scenarios = [
         (
-            "Scenario A: Ordinary user (utility + tech public + 1 mega media)",
-            ["demo_utility_bot", "demo_tech_public", "demo_mega_media"],
+            "Scenario A: Ordinary user (utility + tech public + 1 gray media)",
+            ["demo_utility_bot", "demo_tech_public", "demo_gray_media"],
             280,
+            None,
         ),
         (
-            "Scenario B: Retail stock trader (all 3 stock KOLs, 0 core anchors)",
-            ["demo_stock_kol_1", "demo_stock_kol_2", "demo_stock_kol_3"],
+            "Scenario B: Pure gray-tier hits (2 gray media sources -> capped, never warns)",
+            ["demo_gray_media", "demo_gray_culture"],
             300,
+            None,
         ),
         (
-            "Scenario C: High-following passerby (friends=5000, 1 social + 1 mega media)",
-            ["demo_kol_social_a", "demo_mega_media"],
+            "Scenario C: High-following passerby (friends=5000, 1 yellow + 1 gray media)",
+            ["demo_yellow_social", "demo_gray_media"],
             5000,
             None,
         ),
         (
-            "Scenario D: High-following target with multi-core anchors (friends=2500, asymmetric damping)",
+            "Scenario D: High-following target with Red anchors (friends=2500, Red immune to dilution)",
             [
-                "demo_kol_politics_a",
-                "demo_kol_politics_b",
-                "demo_kol_overseas_a",
-                "demo_kol_military_a",
-                "demo_kol_social_a",
+                "demo_red_politics",
+                "demo_red_overseas",
+                "demo_red_military",
+                "demo_yellow_geopol",
+                "demo_gray_media",
             ],
             2500,
             None,
         ),
         (
-            "Scenario E: Shared-following stratification (viewer also follows 1 core + 1 pan)",
+            "Scenario E: Objective scoring with shared viewer follows (sharedWithViewer UI-only, no exemption)",
             [
-                "demo_kol_politics_a",
-                "demo_kol_politics_b",
-                "demo_kol_overseas_a",
-                "demo_kol_military_a",
-                "demo_mega_media",
+                "demo_red_politics",
+                "demo_red_overseas",
+                "demo_yellow_geopol",
+                "demo_yellow_social",
+                "demo_gray_media",
             ],
             360,
-            {"demo_kol_politics_a", "demo_mega_media"},
+            {"demo_red_politics", "demo_gray_media"},
         ),
     ]
-    for item in scenarios:
-        title, follow_list, friends_cnt = item[0], item[1], item[2]
-        shared_ids = item[3] if len(item) > 3 else None
+    for title, follow_list, friends_cnt, shared_ids in scenarios:
         ev = evaluate_following(
             follow_list,
             features,
@@ -503,15 +533,15 @@ def run_demo() -> None:
         )
         print(
             f"   - {title}\n"
-            f"     hits={ev['effective_hit_count']} (excluded={ev['excluded_count']}), "
-            f"core={ev['core_sum']}, pan_eff={ev['pan_effective']}, denom={ev['denom']}, "
-            f"score={ev['score']}, level={ev['level']}, prob={ev['probability']}%"
+            f"     hits={ev['effective_hit_count']} {ev['tier_counts']} (excluded={ev['excluded_count']}), "
+            f"red={ev['red_sum']}, yellow_eff={ev['yellow_eff']}, gray_eff={ev['gray_eff']}, "
+            f"score={ev['score']}, level={ev['level']}, gray_only={ev['is_gray_only']}, prob={ev['probability']}%"
         )
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Calibrate follow-list feature weights and verify anti-false-positive scoring."
+        description="Calibrate follow-list feature weights (v1.6.0 RYG) and verify anti-false-positive scoring."
     )
     parser.add_argument("--demo", action="store_true", help="Run built-in synthetic anonymized demonstration.")
     parser.add_argument("--input", type=str, help="Path to anonymized JSON dataset.")
@@ -531,7 +561,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default=0.04,
         help="Minimum net enrichment (p_T - p_B_eff) to retain feature (default: 0.04).",
     )
-    parser.add_argument("--lor-scale", type=float, default=0.38, help="Log-odds ratio scaling factor (default: 0.38).")
+    parser.add_argument("--lor-scale", type=float, default=0.34, help="Log-odds ratio scaling factor (default: 0.34).")
     return parser.parse_args(argv)
 
 

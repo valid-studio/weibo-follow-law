@@ -471,6 +471,69 @@ body {
   background: #ffffff;
 }
 
+.wbr-cat-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.wbr-tier-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wbr-tier-filter-btn {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.wbr-tier-filter-btn:hover {
+  background: #f1f5f9;
+}
+
+.wbr-tier-filter-btn.is-active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+.wbr-matrix-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wbr-tier-red {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.wbr-tier-yellow {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.wbr-tier-gray {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.wbr-pill-gray {
+  background: #f1f5f9;
+  color: #64748b;
+  border: 1px solid #cbd5e1;
+}
+
 .wbr-advanced-box {
   background: #ffffff;
   border: 1px solid #e2e8f0;
