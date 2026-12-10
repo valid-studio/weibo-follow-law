@@ -393,6 +393,9 @@
         }
         const resp = await rawFetch(targetUrl, fetchOpts);
         const text = await resp.text();
+        if (bridgeEnabled && resp.ok && targetUrl.includes("/ajax/user/popcard/get")) {
+          handlePayloadText(text, targetUrl);
+        }
         window.postMessage(
           {
             source: "wbr-main",
@@ -426,6 +429,62 @@
     }
   });
 
+  function parseCountValue(raw) {
+    if (raw === null || raw === undefined) return undefined;
+    if (typeof raw === "number") {
+      return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : undefined;
+    }
+    if (typeof raw !== "string") return undefined;
+    const cleaned = raw.trim().replace(/[,，\s]+/g, "").replace(/\+$/, "");
+    if (!cleaned) return undefined;
+    const m = cleaned.match(/^(\d+(?:\.\d+)?)(亿|万|千|百|[kKwWmMbB])?$/);
+    if (!m) return undefined;
+    const num = Number(m[1]);
+    if (!Number.isFinite(num) || num < 0) return undefined;
+    const unit = m[2] || "";
+    if (unit === "亿") return Math.round(num * 1e8);
+    if (unit === "万" || unit === "w" || unit === "W") return Math.round(num * 1e4);
+    if (unit === "千" || unit === "k" || unit === "K") return Math.round(num * 1e3);
+    if (unit === "百") return Math.round(num * 1e2);
+    if (unit === "m" || unit === "M") return Math.round(num * 1e6);
+    if (unit === "b" || unit === "B") return Math.round(num * 1e9);
+    return Math.round(num);
+  }
+
+  function parseWeiboCount(rawNum, rawStr) {
+    const n1 = parseCountValue(rawNum);
+    const n2 = parseCountValue(rawStr);
+    if (n1 !== undefined && n1 > 0) return n1;
+    if (n2 !== undefined) return n2;
+    if (n1 !== undefined) return n1;
+    return undefined;
+  }
+
+  function parseOptionalBoolean(val) {
+    if (typeof val === "boolean") return val;
+    if (val === 1 || val === "1" || val === "true") return true;
+    if (val === 0 || val === "0" || val === "false") return false;
+    return undefined;
+  }
+
+  function parseOptionalInt(val) {
+    if (typeof val === "number" && Number.isFinite(val)) return Math.trunc(val);
+    if (typeof val === "string" && /^-?\d+$/.test(val.trim())) return Number(val.trim());
+    return undefined;
+  }
+
+  function extractPopcardUser(parsed) {
+    if (!parsed || typeof parsed !== "object") return null;
+    if (parsed.ok !== 1 && parsed.ok !== true) return null;
+    const data = parsed.data;
+    if (!data || typeof data !== "object") return null;
+    const raw = data.user && typeof data.user === "object" ? data.user : data;
+    const uid = String(raw.idstr || raw.id || "").trim();
+    const screenName = String(raw.screen_name || raw.name || "").trim();
+    if (!/^\d{5,}$/.test(uid) && !screenName) return null;
+    return raw;
+  }
+
   function buildProfileHintFromMeta(meta) {
     if (!meta || typeof meta !== "object") return undefined;
     const hint = {};
@@ -438,8 +497,8 @@
 
   function recordUser(u) {
     if (!u || typeof u !== "object") return;
-    const uid = String(u.idstr || u.id || "").trim();
-    const screenName = String(u.screen_name || u.name || "").trim();
+    const uid = String(u.idstr || u.id || u.uid || "").trim();
+    const screenName = String(u.screen_name || u.name || u.screenName || "").trim();
     if (!/^\d{5,}$/.test(uid)) return;
     if (screenName) {
       nameToUid.set(screenName.toLowerCase(), { uid, screenName });
@@ -447,13 +506,31 @@
     }
 
     const prev = uidToMeta.get(uid) || { uid };
+    const parsedFollowers = parseWeiboCount(
+      u.followers_count !== undefined ? u.followers_count : u.followersCount,
+      u.followers_count_str
+    );
+    const parsedFriends = parseWeiboCount(
+      u.friends_count !== undefined ? u.friends_count : u.friendsCount,
+      u.friends_count_str
+    );
+    const parsedFollowing = parseOptionalBoolean(
+      u.following !== undefined ? u.following : u.viewerFollowing
+    );
+    const parsedFollowViewer = parseOptionalBoolean(
+      u.follow_me !== undefined ? u.follow_me : u.followViewer
+    );
+    const parsedVerifiedType = parseOptionalInt(
+      u.verified_type !== undefined ? u.verified_type : u.verifiedType
+    );
     const next = {
       uid,
       screenName: screenName || prev.screenName || "",
-      followersCount: typeof u.followers_count === "number" ? u.followers_count : prev.followersCount,
-      friendsCount: typeof u.friends_count === "number" ? u.friends_count : prev.friendsCount,
-      viewerFollowing: typeof u.following === "boolean" ? u.following : prev.viewerFollowing,
-      verifiedType: typeof u.verified_type === "number" ? u.verified_type : prev.verifiedType
+      followersCount: parsedFollowers !== undefined ? parsedFollowers : prev.followersCount,
+      friendsCount: parsedFriends !== undefined ? parsedFriends : prev.friendsCount,
+      viewerFollowing: parsedFollowing !== undefined ? parsedFollowing : prev.viewerFollowing,
+      followViewer: parsedFollowViewer !== undefined ? parsedFollowViewer : prev.followViewer,
+      verifiedType: parsedVerifiedType !== undefined ? parsedVerifiedType : prev.verifiedType
     };
     if (!uidToMeta.has(uid) && uidToMeta.size >= MAX_UID_META) {
       const oldestKey = uidToMeta.keys().next().value;
@@ -493,6 +570,9 @@
       }
       return;
     }
+    if ((obj.idstr || obj.id) && (obj.screen_name || obj.name)) {
+      recordUser(obj);
+    }
     if (obj.user && typeof obj.user === "object") {
       recordUser(obj.user);
     }
@@ -511,6 +591,9 @@
     if (Array.isArray(obj.list)) {
       walkAndCollectUsers(obj.list, depth + 1);
     }
+    if (Array.isArray(obj.users)) {
+      walkAndCollectUsers(obj.users, depth + 1);
+    }
     if (obj.data && typeof obj.data === "object") {
       walkAndCollectUsers(obj.data, depth + 1);
     }
@@ -526,6 +609,7 @@
     "/ajax/feed/hottimeline",
     "/ajax/profile/info",
     "/ajax/profile/side",
+    "/ajax/user/popcard/get",
     "/ajax/friendships/friends"
   ];
 
@@ -537,7 +621,7 @@
   function handlePayloadText(text, url = "") {
     if (!bridgeEnabled) return;
     if (!text || typeof text !== "string" || text.length > 524288) return;
-    if (!text.includes('"user"') && !text.includes('"screen_name"')) return;
+    if (!text.includes('"user"') && !text.includes('"screen_name"') && !text.includes('"idstr"')) return;
     handleRouteMaybeChanged();
     const scheduledPath = window.location ? (window.location.pathname || "") : "";
     scheduleIdleTask(() => {
@@ -561,6 +645,19 @@
             for (const item of list) {
               recordCommentItem(item);
             }
+          }
+        }
+        if (url.includes("/ajax/user/popcard/get")) {
+          const popUser = extractPopcardUser(parsed);
+          if (popUser) {
+            recordUser(popUser);
+            setTimeout(() => {
+              try {
+                stampUserCardPopovers();
+                syncAnchorsForUser(popUser);
+                window.postMessage({ source: "wbr-main", type: "WBR_PAGE_USER_CARD_READY" }, "*");
+              } catch (_) {}
+            }, 40);
           }
         }
         if (url.includes("/ajax/profile/info") && parsed && parsed.data && parsed.data.user) {
@@ -796,17 +893,31 @@
       el.setAttribute("data-wbr-uname", uname);
     }
 
-    const viewerFollowing = typeof user.following === "boolean"
-      ? user.following
+    const directFollowing = parseOptionalBoolean(
+      user.following !== undefined ? user.following : user.viewerFollowing
+    );
+    const viewerFollowing = directFollowing !== undefined
+      ? directFollowing
       : (storedMeta && typeof storedMeta.viewerFollowing === "boolean" ? storedMeta.viewerFollowing : undefined);
-    const verifiedType = typeof user.verified_type === "number"
-      ? user.verified_type
+    const directVType = parseOptionalInt(
+      user.verified_type !== undefined ? user.verified_type : user.verifiedType
+    );
+    const verifiedType = directVType !== undefined
+      ? directVType
       : (storedMeta && typeof storedMeta.verifiedType === "number" ? storedMeta.verifiedType : undefined);
-    const friendsCount = typeof user.friends_count === "number"
-      ? user.friends_count
+    const directFriends = parseWeiboCount(
+      user.friends_count !== undefined ? user.friends_count : user.friendsCount,
+      user.friends_count_str
+    );
+    const friendsCount = directFriends !== undefined
+      ? directFriends
       : (storedMeta && typeof storedMeta.friendsCount === "number" ? storedMeta.friendsCount : undefined);
-    const followersCount = typeof user.followers_count === "number"
-      ? user.followers_count
+    const directFollowers = parseWeiboCount(
+      user.followers_count !== undefined ? user.followers_count : user.followersCount,
+      user.followers_count_str
+    );
+    const followersCount = directFollowers !== undefined
+      ? directFollowers
       : (storedMeta && typeof storedMeta.followersCount === "number" ? storedMeta.followersCount : undefined);
 
     if (typeof viewerFollowing === "boolean") {
@@ -935,6 +1046,27 @@
     }
   }
 
+  function syncAnchorsForUser(user) {
+    if (!user || typeof user !== "object") return;
+    const targetUid = String(user.idstr || user.id || user.uid || "").trim();
+    const targetName = String(user.screen_name || user.name || user.screenName || "").trim().toLowerCase();
+    if (!/^\d{5,}$/.test(targetUid) && !targetName) return;
+    const anchors = document.querySelectorAll('a[href^="/n/"], a[href*="weibo.com/n/"], a[usercard], a[href*="/u/"]');
+    for (const a of anchors) {
+      const aUid = extractAnchorUid(a) || String(a.getAttribute("data-wbr-uid") || "").trim();
+      if (targetUid && aUid && aUid === targetUid) {
+        syncAnchorEl(a);
+        continue;
+      }
+      if (targetName) {
+        const txt = extractCleanAnchorText(a).toLowerCase();
+        if (txt && txt === targetName) {
+          syncAnchorEl(a);
+        }
+      }
+    }
+  }
+
   function stampUserCardPopovers() {
     const cards = document.querySelectorAll(
       '.woo-pop-main, .woo-pop-wrap-main, .woo-popper, [class*="UserCard"], [class*="userCard" i], [class*="PopCard" i], [class*="user_card" i], [class*="UserPop" i], [role="tooltip"]'
@@ -944,9 +1076,12 @@
       if (vueUser) {
         syncVueUserToEl(card, vueUser);
       }
-      const links = card.querySelectorAll('a[href^="/n/"], a[href*="weibo.com/n/"], a[usercard], a[href*="/u/"]');
+      const links = card.querySelectorAll('a[href], a[usercard]');
       for (const a of links) {
-        syncAnchorEl(a);
+        const href = String(a.getAttribute("href") || "");
+        if (extractAnchorUid(a) || href.includes("/n/") || a.hasAttribute("usercard")) {
+          syncAnchorEl(a);
+        }
       }
     }
   }

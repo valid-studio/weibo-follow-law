@@ -59,6 +59,7 @@
 | --- | --- | --- |
 | `permissions` | `["storage"]` | **仅申请 `storage` 单一权限**；**彻底移除 `cookies` 权限**，不调用任何 `chrome.cookies` 接口 |
 | `host_permissions` | `https://weibo.com/*` | 仅限微博主站单一官方同源域；仅在用户主动点击查成分、批量扫描或屏蔽操作时触发同源请求 |
+| 接口降痕策略（`v1.6.1`） | `/ajax/user/popcard/get` + 被动缓存复用 | 彻底移除主动 `/ajax/profile/info` 主页信息请求，优先复用页面已有元数据与轻量悬停名片接口，减少访问留痕风险 |
 | 数据存储 | `chrome.storage.local` + `IndexedDB` | 个人偏好、本地屏蔽列表与 7 天临时查重缓存全部存储在本地浏览器，卸载即彻底清除 |
 | 远程服务器 / SDK | **无** | 零后端服务器、零统计埋点、零广告或追踪脚本 |
 

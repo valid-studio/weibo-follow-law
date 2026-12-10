@@ -41,6 +41,105 @@ if (typeof importScripts === "function") {
     }
   }
 
+  function parseCountValue(raw) {
+    if (raw === null || raw === undefined) return undefined;
+    if (typeof raw === "number") {
+      return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : undefined;
+    }
+    if (typeof raw !== "string") return undefined;
+    const cleaned = raw.trim().replace(/[,，\s]+/g, "").replace(/\+$/, "");
+    if (!cleaned) return undefined;
+    const m = cleaned.match(/^(\d+(?:\.\d+)?)(亿|万|千|百|[kKwWmMbB])?$/);
+    if (!m) return undefined;
+    const num = Number(m[1]);
+    if (!Number.isFinite(num) || num < 0) return undefined;
+    const unit = m[2] || "";
+    if (unit === "亿") return Math.round(num * 1e8);
+    if (unit === "万" || unit === "w" || unit === "W") return Math.round(num * 1e4);
+    if (unit === "千" || unit === "k" || unit === "K") return Math.round(num * 1e3);
+    if (unit === "百") return Math.round(num * 1e2);
+    if (unit === "m" || unit === "M") return Math.round(num * 1e6);
+    if (unit === "b" || unit === "B") return Math.round(num * 1e9);
+    return Math.round(num);
+  }
+
+  function parseWeiboCount(rawNum, rawStr) {
+    const n1 = parseCountValue(rawNum);
+    const n2 = parseCountValue(rawStr);
+    if (n1 !== undefined && n1 > 0) return n1;
+    if (n2 !== undefined) return n2;
+    if (n1 !== undefined) return n1;
+    return undefined;
+  }
+
+  function parseOptionalBoolean(val) {
+    if (typeof val === "boolean") return val;
+    if (val === 1 || val === "1" || val === "true") return true;
+    if (val === 0 || val === "0" || val === "false") return false;
+    return undefined;
+  }
+
+  function parseOptionalInt(val) {
+    if (typeof val === "number" && Number.isFinite(val)) return Math.trunc(val);
+    if (typeof val === "string" && /^-?\d+$/.test(val.trim())) return Number(val.trim());
+    return undefined;
+  }
+
+  function extractPopcardUser(payload) {
+    if (!payload || typeof payload !== "object") return null;
+    if (payload.ok !== 1 && payload.ok !== true) return null;
+    const data = payload.data;
+    if (!data || typeof data !== "object") return null;
+    const raw = data.user && typeof data.user === "object" ? data.user : data;
+    const idstr = Engine.normalizeUid(raw.idstr || raw.id);
+    const screenName = Engine.normalizeText(raw.screen_name || raw.name);
+    if (!idstr && !screenName) return null;
+
+    const normalized = {
+      idstr,
+      screen_name: screenName,
+      _fetched: true
+    };
+    if (raw.domain !== undefined && raw.domain !== null) {
+      normalized.domain = Engine.normalizeText(raw.domain);
+    }
+    const verifiedType = parseOptionalInt(raw.verified_type);
+    if (verifiedType !== undefined) {
+      normalized.verified_type = verifiedType;
+    }
+    const following = parseOptionalBoolean(raw.following);
+    if (following !== undefined) {
+      normalized.following = following;
+    }
+    const followMe = parseOptionalBoolean(raw.follow_me);
+    if (followMe !== undefined) {
+      normalized.follow_me = followMe;
+    }
+    const friendsCount = parseWeiboCount(raw.friends_count, raw.friends_count_str);
+    if (friendsCount !== undefined) {
+      normalized.friends_count = friendsCount;
+    }
+    const followersCount = parseWeiboCount(raw.followers_count, raw.followers_count_str);
+    if (followersCount !== undefined) {
+      normalized.followers_count = followersCount;
+    }
+    return normalized;
+  }
+
+  function buildProfileHintFromUser(u) {
+    if (!u || typeof u !== "object") return undefined;
+    const hint = {};
+    const following = parseOptionalBoolean(u.following);
+    if (following !== undefined) hint.viewerFollowing = following;
+    const verifiedType = parseOptionalInt(u.verified_type);
+    if (verifiedType !== undefined) hint.verifiedType = verifiedType;
+    const friendsCount = parseWeiboCount(u.friends_count, u.friends_count_str);
+    if (friendsCount !== undefined) hint.friendsCount = friendsCount;
+    const followersCount = parseWeiboCount(u.followers_count, u.followers_count_str);
+    if (followersCount !== undefined) hint.followersCount = followersCount;
+    return Object.keys(hint).length > 0 ? hint : undefined;
+  }
+
   function createController(deps = {}) {
     const fetchImpl = deps.fetch || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
     const storageApi = deps.storage || (typeof chrome !== "undefined" && chrome.storage ? chrome.storage.local : null);
@@ -559,14 +658,17 @@ if (typeof importScripts === "function") {
 
         if (!screenName) {
           try {
-            const prof = await guardedFetchJson(`https://weibo.com/ajax/profile/info?uid=${uid}`, {
-              skipBreaker: true,
-              preferredTabId
-            });
-            if (prof && prof.ok === 1 && prof.data && prof.data.user) {
-              const u = prof.data.user;
-              uid = Engine.normalizeUid(u.idstr || u.id || uid);
-              screenName = Engine.normalizeText(u.screen_name || u.name || uid);
+            const prof = await guardedFetchJson(
+              `https://weibo.com/ajax/user/popcard/get?id=${encodeURIComponent(uid)}`,
+              {
+                skipBreaker: true,
+                preferredTabId
+              }
+            );
+            const u = extractPopcardUser(prof);
+            if (u) {
+              uid = Engine.normalizeUid(u.idstr || uid);
+              screenName = Engine.normalizeText(u.screen_name || uid);
             }
           } catch (_) {
             if (!screenName) {
@@ -690,11 +792,17 @@ if (typeof importScripts === "function") {
       const cleanName = Engine.normalizeText(screenName);
       if (cleanUid) {
         try {
-          const prof = await guardedFetchJson(`https://weibo.com/ajax/profile/info?uid=${cleanUid}`, {
-            preferredTabId
-          });
-          if (prof && prof.ok === 1 && prof.data && prof.data.user) {
-            return { ...prof.data.user, _fetched: true };
+          const prof = await guardedFetchJson(
+            `https://weibo.com/ajax/user/popcard/get?id=${encodeURIComponent(cleanUid)}`,
+            { preferredTabId }
+          );
+          const parsed = extractPopcardUser(prof);
+          if (parsed) {
+            return {
+              ...parsed,
+              idstr: parsed.idstr || cleanUid,
+              screen_name: parsed.screen_name || cleanName || cleanUid
+            };
           }
         } catch (err) {
           if (err && err.isCircuitBreaker) throw err;
@@ -704,36 +812,28 @@ if (typeof importScripts === "function") {
       if (!cleanName) {
         throw new Error("缺少用户 UID 或昵称");
       }
-      let prof = null;
+      let parsed = null;
       let lastErr = null;
       try {
-        prof = await guardedFetchJson(
-          `https://weibo.com/ajax/profile/info?screen_name=${encodeURIComponent(cleanName)}`,
+        const prof = await guardedFetchJson(
+          `https://weibo.com/ajax/user/popcard/get?screen_name=${encodeURIComponent(cleanName)}`,
           { preferredTabId }
         );
+        parsed = extractPopcardUser(prof);
       } catch (err) {
         if (err && err.isCircuitBreaker) throw err;
         lastErr = err;
       }
-      if (!prof || prof.ok !== 1 || !prof.data || !prof.data.user) {
-        try {
-          prof = await guardedFetchJson(
-            `https://weibo.com/ajax/profile/info?custom=${encodeURIComponent(cleanName)}`,
-            { preferredTabId }
-          );
-          lastErr = null;
-        } catch (err) {
-          if (err && err.isCircuitBreaker) throw err;
-          lastErr = err;
-        }
-      }
-      if (!prof || prof.ok !== 1 || !prof.data || !prof.data.user) {
+      if (!parsed || !parsed.idstr) {
         if (lastErr && lastErr.message) {
           throw lastErr;
         }
         throw new Error(`未找到用户 @${cleanName}`);
       }
-      return { ...prof.data.user, _fetched: true };
+      return {
+        ...parsed,
+        screen_name: parsed.screen_name || cleanName
+      };
     }
 
     async function checkUserFollowingUncached(params = {}) {
@@ -834,13 +934,15 @@ if (typeof importScripts === "function") {
             typeof hint.verifiedType === "number";
           const page1Url = `https://weibo.com/ajax/friendships/friends?uid=${encodeURIComponent(inputUid)}&page=1`;
           if (hasEnoughHint) {
+            const hintFriends = parseCountValue(hint.friendsCount);
+            const hintFollowers = parseCountValue(hint.followersCount);
             userObj = {
               idstr: inputUid,
               screen_name: inputName || inputUid,
               following: hint.viewerFollowing,
               verified_type: hint.verifiedType,
-              friends_count: hint.friendsCount,
-              followers_count: hint.followersCount,
+              ...(hintFriends !== undefined ? { friends_count: hintFriends } : {}),
+              ...(hintFollowers !== undefined ? { followers_count: hintFollowers } : {}),
               _fetched: false
             };
             page1Res = await guardedFetchJson(page1Url, { preferredTabId });
@@ -863,18 +965,22 @@ if (typeof importScripts === "function") {
           throw new Error(`未找到用户 @${inputName || "该用户"}`);
         }
 
-        const followersCount = typeof userObj.followers_count === "number"
-          ? userObj.followers_count
-          : (Number(hint.followersCount) || 0);
-        const friendsCount = typeof userObj.friends_count === "number"
-          ? userObj.friends_count
-          : (Number(hint.friendsCount) || 0);
-        const viewerFollowing = typeof userObj.following === "boolean"
-          ? userObj.following
+        const parsedFollowers = parseWeiboCount(userObj.followers_count, userObj.followers_count_str);
+        const followersCount = parsedFollowers !== undefined
+          ? parsedFollowers
+          : (parseCountValue(hint.followersCount) || 0);
+        const parsedFriends = parseWeiboCount(userObj.friends_count, userObj.friends_count_str);
+        const friendsCount = parsedFriends !== undefined
+          ? parsedFriends
+          : (parseCountValue(hint.friendsCount) || 0);
+        const parsedFollowing = parseOptionalBoolean(userObj.following);
+        const viewerFollowing = parsedFollowing !== undefined
+          ? parsedFollowing
           : Boolean(hint.viewerFollowing);
-        const followViewer = Boolean(userObj.follow_me);
-        const verifiedType = userObj.verified_type !== undefined && userObj.verified_type !== null
-          ? Number(userObj.verified_type)
+        const followViewer = Boolean(parseOptionalBoolean(userObj.follow_me));
+        const parsedVerifiedType = parseOptionalInt(userObj.verified_type);
+        const verifiedType = parsedVerifiedType !== undefined
+          ? parsedVerifiedType
           : (typeof hint.verifiedType === "number" ? hint.verifiedType : -1);
         const isSelf = Boolean(st.account && st.account.uid && st.account.uid === uid);
 
@@ -887,7 +993,7 @@ if (typeof importScripts === "function") {
         const seenUids = new Set();
         let hiddenFollowing = false;
 
-        const hasZeroFriends = Object.prototype.hasOwnProperty.call(userObj, "friends_count") && friendsCount === 0;
+        const hasZeroFriends = parsedFriends === 0;
         if (!page1Res && !hasZeroFriends) {
           emitUserProgress(0);
           page1Res = await guardedFetchJson(
@@ -1269,11 +1375,13 @@ if (typeof importScripts === "function") {
           const screenName = Engine.normalizeText(u.screen_name || u.name);
           if (!uid || (authorUid && uid === authorUid)) return;
           if (!userMap.has(uid)) {
+            const profileHint = buildProfileHintFromUser(u);
             userMap.set(uid, {
               uid,
               screenName,
-              followersCount: Number(u.followers_count) || 0,
-              friendsCount: Number(u.friends_count) || 0,
+              followersCount: parseWeiboCount(u.followers_count, u.followers_count_str) || 0,
+              friendsCount: parseWeiboCount(u.friends_count, u.friends_count_str) || 0,
+              ...(profileHint ? { profileHint } : {}),
               snippet: Engine.normalizeText(snippet).slice(0, 120),
               interactionType: kind
             });
@@ -1379,11 +1487,13 @@ if (typeof importScripts === "function") {
             const uid = Engine.normalizeUid(u.idstr || u.id);
             if (!uid || myFollowingUids.has(uid)) continue;
             if (!userMap.has(uid)) {
+              const profileHint = buildProfileHintFromUser(u);
               userMap.set(uid, {
                 uid,
                 screenName: Engine.normalizeText(u.screen_name || u.name),
-                followersCount: Number(u.followers_count) || 0,
-                friendsCount: Number(u.friends_count) || 0,
+                followersCount: parseWeiboCount(u.followers_count, u.followers_count_str) || 0,
+                friendsCount: parseWeiboCount(u.friends_count, u.friends_count_str) || 0,
+                ...(profileHint ? { profileHint } : {}),
                 snippet: Engine.normalizeText(c.text_raw || c.text).slice(0, 120),
                 interactionType: "评论互动"
               });
@@ -1710,6 +1820,7 @@ if (typeof importScripts === "function") {
       saveState,
       resetBreaker,
       detectAccount,
+      resolveProfile,
       syncViewerFollowingSoft,
       checkUser,
       blockUserOfficial,
@@ -1758,8 +1869,20 @@ if (typeof importScripts === "function") {
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createController, CircuitBreakerError };
+    module.exports = {
+      createController,
+      CircuitBreakerError,
+      parseCountValue,
+      parseWeiboCount,
+      extractPopcardUser
+    };
   } else {
-    root.WBRBackground = { createController, CircuitBreakerError };
+    root.WBRBackground = {
+      createController,
+      CircuitBreakerError,
+      parseCountValue,
+      parseWeiboCount,
+      extractPopcardUser
+    };
   }
 })(typeof globalThis !== "undefined" ? globalThis : self);

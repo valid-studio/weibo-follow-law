@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.6.1] - 2026-12-10
+### Privacy & Networking
+- **彻底移除全部主动 `/ajax/profile/info` 调用**：将后台 `resolveProfile`（含按 UID / 按 `screen_name` 查询）与 `detectAccount` 昵称兜底逻辑统一迁移至更轻量的微博悬停名片接口 `/ajax/user/popcard/get`（支持 `?id=` 与 `?screen_name=`），避免主动请求用户主页信息接口带来的访问留痕风险。
+- **完整解析 `popcard/get` 字段与边界修复**：新增通用数值与单位解析逻辑，完整支持 `idstr`、`screen_name`、`verified_type`、`following`、`follow_me` 及带「万/亿/千/百/k/w/M/B」单位的 `friends_count_str` / `followers_count_str`；修复页面 `profileHint` 未提供 `friendsCount` 时错误命中零关注分支的边界缺陷。
+- **最轻请求链路与被动缓存复用**：当页面已提供完整 `profileHint`（含 `viewerFollowing` 与 `verifiedType`）时维持仅请求 `/ajax/friendships/friends` 的最轻链路；在 `main_bridge_weibo.js` 中补强对 `/ajax/user/popcard/get`（含页面原生请求与页内代理请求）的被动监听、`uidToMeta`/`nameToUid` 缓存回填及同页链接 `data-wbr-*` 属性同步；批量互动排查同步复用已有用户元数据作为 `profileHint`。
+
+### Compatibility
+- 保持 `v1.6.0` 算法核心（`ALGO_VERSION = "1.6.0"`、111 特征红/黄/灰三层架构、9 大板块与全员客观计分）完全不变，现有本地配置与 IndexedDB 缓存 100% 兼容。
+
 ## [1.6.0] - 2026-12-02
 ### Changed & Improved
 - **红/黄/灰三层源头分层架构（111 特征实体 / 120 锚定 UID）**：基于 `N=1,057` 公开脱敏样本（60% Train/CV 拟合 + 40% 独立 Hold-out 盲测 `N=420`）重构特征分层，替代旧版两层扁平打分：
