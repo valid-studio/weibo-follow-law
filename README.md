@@ -1,10 +1,13 @@
 # 微博关注列表定律 (Weibo Follow Law)
 
+[![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-立即安装-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/nemndcijehjolmflfidemcckllpgfehm)
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-blue.svg)](https://developer.chrome.com/docs/extensions/mv3/)
 [![Permissions](https://img.shields.io/badge/Permissions-storage%20only-brightgreen.svg)](#最小权限与隐私承诺)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > 一款 **100% 本地运行、零远程服务器、零 `cookies` 权限** 的 Chrome MV3 扩展：基于「关注列表定律」提供按需式微博成分参考提示与本地一键折叠屏蔽降噪，覆盖微博主站（`https://weibo.com`）与搜索结果页（`https://s.weibo.com`）清爽浏览。
+>
+> **推荐直接从 Chrome 应用商店一键安装**：[**前往 Chrome Web Store 安装「微博关注列表定律」**](https://chromewebstore.google.com/detail/nemndcijehjolmflfidemcckllpgfehm)（支持 Chrome / Edge / Arc / Brave 等 Chromium 浏览器）
 
 ---
 
@@ -67,7 +70,16 @@
 
 ---
 
-## 本地安装与源码运行（开发者模式）
+## 安装方式
+
+### 方式一：Chrome 应用商店一键安装（推荐）
+
+普通用户直接从官方商店安装，后续版本会自动更新：
+
+- **Chrome 应用商店地址**：[https://chromewebstore.google.com/detail/nemndcijehjolmflfidemcckllpgfehm](https://chromewebstore.google.com/detail/nemndcijehjolmflfidemcckllpgfehm)
+- 兼容 Google Chrome、Microsoft Edge、Arc、Brave 等主流 Chromium 内核浏览器。
+
+### 方式二：本地安装与源码运行（开发者模式）
 
 1. 克隆本仓库或从 Releases 下载源码包：
    ```bash
