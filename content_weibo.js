@@ -178,7 +178,25 @@
       el.appendChild(span);
     }
 
-    function ensureAccountDetectedLazy() {
+    function isSearchHost() {
+      try {
+        const loc = win && win.location ? win.location : null;
+        if (!loc) return false;
+        const host = String(loc.hostname || "").toLowerCase();
+        if (host) return host === "s.weibo.com";
+        const m = String(loc.href || "").match(/^https?:\/\/([^/?#]+)/i);
+        if (m) return m[1].toLowerCase() === "s.weibo.com";
+        return String(loc.origin || "") === "https://s.weibo.com";
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function ensureAccountDetectedLazy(force = false) {
+      // s.weibo.com is teapot-sensitive: never pre-warm account detection on
+      // page load / scroll / scan there. An explicit click goes through
+      // triggerUserCheck -> background checkUser, which detects if needed.
+      if (isSearchHost() && !force) return;
       if (accountDetectTriggered) return;
       const syncAge = Date.now() - (Number(state.viewerFollowingSyncedAt) || 0);
       if (!state.account || !state.account.uid || syncAge >= 12 * 60 * 60 * 1000) {
@@ -446,7 +464,7 @@
       if (entry.status !== "scanning") {
         if (state.circuitBreaker && state.circuitBreaker.tripped) {
           entry.status = "paused";
-        } else if (state.autoScanViewport || (oneShotViewportScan && oneShotTargets.has(entry.key))) {
+        } else if (!isSearchHost() && (state.autoScanViewport || (oneShotViewportScan && oneShotTargets.has(entry.key)))) {
           entry.status = "queued";
         } else {
           entry.status = "paused";
@@ -500,7 +518,7 @@
       }
       const m = s.match(/\/u\/(\d{5,})/);
       if (m) return m[1];
-      const m2 = s.match(/^(?:https?:)?\/\/weibo\.com\/(\d{5,})(?:[/?#]|$)/);
+      const m2 = s.match(/^(?:https?:)?\/\/(?:s\.)?weibo\.com\/(\d{5,})(?:[/?#]|$)/);
       if (m2) return m2[1];
       const m3 = s.match(/^\/(\d{5,})(?:[?#]|$)/);
       return m3 ? m3[1] : "";
@@ -522,6 +540,18 @@
       return m2 ? m2[1] : "";
     }
 
+    // Strict numeric-profile href: weibo.com/<uid> or /<uid> (optionally /home).
+    // Post links (weibo.com/<uid>/<mblogid>) deliberately do NOT match.
+    function extractNumericProfileUid(href) {
+      if (!href) return "";
+      const s = String(href);
+      if (s.includes("bigFans") || s.includes("page.star.weibo.com") || s.includes("vip.weibo")) return "";
+      const m =
+        s.match(/^(?:https?:)?\/\/(?:s\.)?weibo\.com\/(\d{5,})(?:[?#]|$|\/home(?:[?#\/]|$))/) ||
+        s.match(/^\/(\d{5,})(?:[?#]|$|\/home(?:[?#\/]|$))/);
+      return m ? m[1] : "";
+    }
+
     const WEIBO_CHROME_UI_SELECTOR = [
       "nav",
       '[role="navigation"]',
@@ -541,7 +571,25 @@
       ".woo-badge"
     ].join(", ");
 
-    const USER_LINK_SELECTOR = 'a[href*="/u/"], a[usercard], a[href^="/n/"], a[href*="weibo.com/n/"]';
+    const USER_LINK_SELECTOR =
+      'a[href*="/u/"], a[usercard], a[href^="/n/"], a[href*="weibo.com/n/"], a[href*="s.weibo.com/n/"], a[href*="weibo.com/u/"], a[href*="s.weibo.com/u/"]';
+
+    const SEARCH_CARD_SELECTOR = '.card-wrap, [class*="card-wrap"], [class*="Card_wrap"]';
+
+    function isBareNumericUserLink(a) {
+      if (!a || a.nodeType !== 1 || a.tagName !== "A") return false;
+      if (!extractNumericProfileUid(a.getAttribute("href"))) return false;
+      return Boolean(a.closest && a.closest(SEARCH_CARD_SELECTOR));
+    }
+
+    function findClosestUserLink(node) {
+      if (!node || !node.closest) return null;
+      const direct = node.closest(USER_LINK_SELECTOR);
+      if (direct) return direct;
+      const anyA = node.closest("a[href]");
+      if (anyA && isBareNumericUserLink(anyA)) return anyA;
+      return null;
+    }
 
     const ANCHOR_NOISE_SELECTOR = [
       ".woo-badge",
@@ -760,6 +808,9 @@
         'a[usercard]',
         'a[href^="/n/"]',
         'a[href*="weibo.com/n/"]',
+        'a[href*="s.weibo.com/n/"]',
+        'a[href*="weibo.com/u/"]',
+        'a[href*="s.weibo.com/u/"]',
         'header a[href*="weibo.com/"]'
       ];
       for (const sel of selectors) {
@@ -781,6 +832,20 @@
         const stamped = Engine.normalizeText(a.getAttribute("data-wbr-uname"));
         if (!txt && (!stamped || isStatOrCertText(stamped))) continue;
         return a;
+      }
+      // Search-result cards may use a bare numeric profile href
+      // (https://weibo.com/<uid>) for the author name. Only consider it
+      // inside a search card, with the strict single-segment profile shape.
+      const inSearchCard = Boolean(
+        container.closest && container.closest(SEARCH_CARD_SELECTOR)
+      );
+      if (inSearchCard) {
+        for (const a of container.querySelectorAll("a[href]")) {
+          if (!extractNumericProfileUid(a.getAttribute("href"))) continue;
+          if (isDecorativeUserLink(a)) continue;
+          const txt = extractNameFromAnchor(a);
+          if (txt && txt.length <= 40) return a;
+        }
       }
       return null;
     }
@@ -1614,11 +1679,13 @@
           screenName: user.screenName,
           profileHint: user.profileHint || (entry && entry.profileHint),
           mode: "manual",
+          lowFootprint: isSearchHost(),
+          fromSearchPage: isSearchHost(),
           forceRefresh: Boolean(forceRefresh || fullScan || forceDeepScan || simulateVisitor),
           fullScan,
           forceDeepScan,
           simulateVisitor
-        }, 35000);
+        }, isSearchHost() ? 52000 : 35000);
       } catch (err) {
         resp = { ok: false, error: (err && err.message) || "查询关注列表失败，请稍后再试" };
       }
@@ -1984,11 +2051,22 @@
         }
       }
       // Check if link is inside a retweet box as its leading main author
-      const reBox = link.closest ? link.closest('.retweet, [class*="_retweet_"], [class*="Feed_retweet"]') : null;
+      const reBox = link.closest ? link.closest('.retweet, [class*="_retweet_"], [class*="Feed_retweet"], .card-comment') : null;
       if (reBox) {
         const reAuthor = findBestAuthorAnchor(reBox);
         if (reAuthor === link) return false;
         return true;
+      }
+      // Check if link is inside a search-result card but is not its author
+      // (e.g. an @mention / //@repost-chain user inside the post text).
+      const searchCard = link.closest ? link.closest(SEARCH_CARD_SELECTOR) : null;
+      if (searchCard) {
+        const searchAuthor = findBestAuthorAnchor(searchCard);
+        if (searchAuthor && searchAuthor !== link) {
+          const inInfoArea = link.closest && link.closest('.info, header, [class*="head_"]');
+          if (!inInfoArea) return true;
+        }
+        return false;
       }
       // Inside a feed card or post text block (not header)
       if (
@@ -2002,14 +2080,14 @@
 
     function findHoveredInlineMention(rawTarget) {
       if (!rawTarget || !rawTarget.closest) return null;
-      let link = rawTarget.closest(USER_LINK_SELECTOR);
+      let link = findClosestUserLink(rawTarget);
       if (link && isDecorativeUserLink(link)) {
         link = null;
       }
       if (!link) {
         let badgeNode = rawTarget;
         while (badgeNode && badgeNode !== doc.body && !isDecorativeTrailingBadgeEl(badgeNode)) {
-          if (badgeNode.matches && badgeNode.matches(USER_LINK_SELECTOR)) break;
+          if (badgeNode.matches && (badgeNode.matches(USER_LINK_SELECTOR) || isBareNumericUserLink(badgeNode))) break;
           badgeNode = badgeNode.parentElement;
         }
         if (badgeNode && isDecorativeTrailingBadgeEl(badgeNode)) {
@@ -2023,7 +2101,7 @@
               continue;
             }
             if (cur.nodeType !== 1) break;
-            if (cur.matches && cur.matches(USER_LINK_SELECTOR) && !isDecorativeUserLink(cur)) {
+            if (cur.matches && (cur.matches(USER_LINK_SELECTOR) || isBareNumericUserLink(cur)) && !isDecorativeUserLink(cur)) {
               link = cur;
               break;
             }
@@ -2149,7 +2227,7 @@
 
     function isExplicitUserLinkTarget(rawTarget) {
       if (!rawTarget || !rawTarget.closest) return false;
-      const link = rawTarget.closest(USER_LINK_SELECTOR);
+      const link = findClosestUserLink(rawTarget);
       if (!link) return false;
       const href = String(link.getAttribute("href") || "");
       if (href.includes("bigFans") || href.includes("page.star.weibo.com") || href.includes("vip.weibo")) {
@@ -2233,8 +2311,8 @@
         }
       }
 
-      // 3. Retweet box inside feed card
-      const reBox = rawTarget.closest ? rawTarget.closest('.retweet, [class*="_retweet_"], [class*="Feed_retweet"]') : null;
+      // 3. Retweet box inside feed card or search card (.card-comment)
+      const reBox = rawTarget.closest ? rawTarget.closest('.retweet, [class*="_retweet_"], [class*="Feed_retweet"], .card-comment') : null;
       if (reBox && !isInsideWeiboChromeUi(reBox)) {
         const reAnchor = findBestAuthorAnchor(reBox);
         if (reAnchor) {
@@ -2266,6 +2344,24 @@
         }
       }
 
+      // 4b. Search-result card (s.weibo.com): author is in the card info area,
+      // not an <article> feed header. Hovering avatar/name/card shows the
+      // manual-only check button next to the author name.
+      const searchCard = rawTarget.closest ? rawTarget.closest(SEARCH_CARD_SELECTOR) : null;
+      if (searchCard && !isInsideWeiboChromeUi(searchCard) && !searchCard.querySelector('article, [class*="Feed_wrap"]')) {
+        const infoScope = searchCard.querySelector('.info, header, [class*="head_"]') || searchCard;
+        const anchor = findBestAuthorAnchor(infoScope) || findBestAuthorAnchor(searchCard);
+        if (anchor) {
+          const user = extractUserFromContainer(searchCard, anchor);
+          if (user && (user.uid || user.screenName) && !Engine.findMutedMatch(user, state)) {
+            const mount = anchor.parentElement
+              ? { host: anchor.parentElement, mode: "afterAnchor" }
+              : null;
+            return { hostEl: searchCard, user, mount, anchorEl: anchor };
+          }
+        }
+      }
+
       // 5. Generic user row (lists, search, repost list)
       const genericRow = rawTarget.closest
         ? rawTarget.closest('main .vue-recycle-scroller__item-view, main .wbpro-scroller-item, main [class*="UserCard"], main [class*="Repost_"], main [class*="repostItem" i], .woo-modal-main .vue-recycle-scroller__item-view, [role="dialog"] .vue-recycle-scroller__item-view')
@@ -2282,7 +2378,7 @@
       }
 
       // 6. Direct user link fallback
-      const directLink = rawTarget.closest ? rawTarget.closest(USER_LINK_SELECTOR) : null;
+      const directLink = findClosestUserLink(rawTarget);
       if (directLink && !isDecorativeUserLink(directLink)) {
         const user = extractUserFromContainer(null, directLink);
         if (user && (user.uid || sanitizeScreenName(user.screenName)) && !Engine.findMutedMatch(user, state)) {
@@ -2350,7 +2446,7 @@
 
       if (prevKey !== nextKey) {
         clearTimeout(hoverTimer);
-        if (state.hoverAutoCheck && !getCachedResult(user)) {
+        if (!isSearchHost() && state.hoverAutoCheck && !getCachedResult(user)) {
           hoverTimer = setTimeout(() => {
             if (hoverCurrentUser && getUserKey(hoverCurrentUser) === nextKey && btn.isConnected) {
               triggerUserCheck(hoverCurrentUser, btn, false);
@@ -2571,7 +2667,7 @@
 
     function processInlineRepostMentions(container, collectedUids) {
       if (!container) return;
-      const textSel = '[class*="wbpro-feed-ogText"], [class*="wbpro-feed-reText"], [class*="Feed_text"], [class*="detail_wbtext"], [class*="Detail_text"], .wbpro-list .text, [class*="Repost"] [class*="text"]';
+      const textSel = '[class*="wbpro-feed-ogText"], [class*="wbpro-feed-reText"], [class*="Feed_text"], [class*="detail_wbtext"], [class*="Detail_text"], .wbpro-list .text, [class*="Repost"] [class*="text"], [node-type="feed_list_content"], [class*="card-feed"] .txt, [class*="card-wrap"] .txt';
       const matchedEls = Array.from(container.querySelectorAll(textSel));
       if (container.matches && container.matches(textSel)) {
         matchedEls.unshift(container);
@@ -2783,6 +2879,45 @@
         applyCollapseOrExpand(row, user, muted, "已收起");
         ensureBadgesOnAnchor(anchor, user);
         processInlineRepostMentions(row, collectedUids);
+      }
+    }
+
+    // s.weibo.com search results: register the card author + inline mentions
+    // for badges / local-cache display only. On the search host entries are
+    // never queued for automatic checks (see registerUserToPage /
+    // pumpViewportQueue gates) — only an explicit hover-button click checks.
+    function processSearchResultCards(collectedUids) {
+      if (!isSearchHost()) return;
+      const cards = doc.querySelectorAll(SEARCH_CARD_SELECTOR);
+      for (const card of cards) {
+        if (isInsideWeiboChromeUi(card)) continue;
+        if (card.closest && card.closest('article, [class*="Feed_wrap"], .wbpro-list, [data-wbr-comment-row]')) continue;
+        const parentEl = card.parentElement;
+        if (parentEl && parentEl.closest && parentEl.closest(SEARCH_CARD_SELECTOR)) continue;
+        if (card.querySelector && card.querySelector('article, [class*="Feed_wrap"]')) continue;
+        const infoScope = card.querySelector('.info, header, [class*="head_"]') || card;
+        const authorAnchor = findBestAuthorAnchor(infoScope) || findBestAuthorAnchor(card);
+        if (authorAnchor) {
+          const user = extractUserFromContainer(card, authorAnchor);
+          if (user && (user.uid || user.screenName)) {
+            registerUserToPage(user, authorAnchor, card, collectedUids);
+            const muted = Engine.findMutedMatch(user, state);
+            applyCollapseOrExpand(card, user, muted, "已收起");
+            ensureBadgesOnAnchor(authorAnchor, user);
+          }
+        }
+        const reBox = card.querySelector && card.querySelector(".card-comment");
+        if (reBox) {
+          const reAnchor = findBestAuthorAnchor(reBox);
+          if (reAnchor) {
+            const reUser = extractUserFromContainer(reBox, reAnchor);
+            if (reUser && (reUser.uid || reUser.screenName)) {
+              registerUserToPage(reUser, reAnchor, reBox, collectedUids);
+              ensureBadgesOnAnchor(reAnchor, reUser);
+            }
+          }
+        }
+        processInlineRepostMentions(card, collectedUids);
       }
     }
 
@@ -3368,6 +3503,7 @@
     }
 
     function ensureProfileBanner(collectedUids) {
+      if (isSearchHost()) return;
       // Remove any legacy v1.4 full-width profile banner
       for (const oldBanner of doc.querySelectorAll('.wbr-profile-banner[data-wbr-profile="1"]')) {
         oldBanner.remove();
@@ -4086,6 +4222,7 @@
         processFeedCards(collectedUids);
         processCommentRows(collectedUids);
         processGenericUserRows(collectedUids);
+        processSearchResultCards(collectedUids);
         processOfficialUserCards(collectedUids);
         ensureCommentToolbar();
         ensureProfileBanner(collectedUids);
@@ -4337,6 +4474,7 @@
     }
 
     async function pumpViewportQueue() {
+      if (isSearchHost()) return;
       if (autoInFlight) return;
       if (!state.enabled || !state.enableMainSite) return;
       if (state.circuitBreaker && state.circuitBreaker.tripped) return;
@@ -4489,6 +4627,9 @@
     }
 
     async function scanCurrentViewport() {
+      if (isSearchHost()) {
+        return { ok: false, error: "搜索页仅支持悬停用户名后点击「查成分」，不自动扫描" };
+      }
       if (!state.enabled || !state.enableMainSite) {
         return { ok: false, error: "当前已暂停保护，请先开启插件总开关" };
       }
@@ -4634,6 +4775,7 @@
               processFeedCards(new Set());
               processCommentRows(new Set());
               processGenericUserRows(new Set());
+              processSearchResultCards(new Set());
               processOfficialUserCards(new Set());
               ensureProfileBanner(new Set());
             } finally {
@@ -4647,7 +4789,7 @@
       }
 
       renderLiveWidget();
-      if (state.autoScanViewport || oneShotViewportScan) {
+      if (!isSearchHost() && (state.autoScanViewport || oneShotViewportScan)) {
         pumpViewportQueue();
       }
     }
@@ -4689,7 +4831,7 @@
           if (state.circuitBreaker && state.circuitBreaker.tripped) {
             entry.status = "paused";
           } else {
-            entry.status = (state.autoScanViewport || (oneShotViewportScan && oneShotTargets.has(entry.key)))
+            entry.status = (!isSearchHost() && (state.autoScanViewport || (oneShotViewportScan && oneShotTargets.has(entry.key))))
               ? "queued"
               : "paused";
           }
@@ -4741,6 +4883,7 @@
     let resizeBound = false;
     let routeBound = false;
     function onViewportScroll() {
+      if (isSearchHost()) return;
       if (!state.autoScanViewport && !oneShotViewportScan) return;
       if (scrollPumpTimer) return;
       scrollPumpTimer = setTimeout(() => {
@@ -4806,6 +4949,8 @@
       renderLiveWidget,
       syncLiveWidgetSafeOffset,
       isInsideWeiboChromeUi,
+      isSearchHost,
+      extractNumericProfileUid,
       isPureNumericBadgeText,
       isStatOrCertText,
       isOfficialUserCardPopover,
@@ -4990,7 +5135,14 @@
     await injector.applyAll(true);
     injector.startObserver();
 
-    if (curState.autoScanViewport) {
+    const bootIsSearchPage = (() => {
+      try {
+        return Boolean(window.location && window.location.hostname === "s.weibo.com");
+      } catch (_) {
+        return false;
+      }
+    })();
+    if (!bootIsSearchPage && curState.autoScanViewport) {
       const syncAge = Date.now() - (Number(curState.viewerFollowingSyncedAt) || 0);
       if (!curState.account || !curState.account.uid || syncAge >= 12 * 60 * 60 * 1000) {
         sendMessage({ type: "WBR_DETECT_ACCOUNT" }).catch(() => {});

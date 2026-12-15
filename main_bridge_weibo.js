@@ -1,5 +1,5 @@
 /**
- * MAIN world bridge for Weibo Main Site (weibo.com/*)
+ * MAIN world bridge for Weibo Main Site (weibo.com/*) and Search (s.weibo.com/*)
  * - Passively observes Weibo Pro Next XHR/Fetch API payloads to build screenName <-> uid index
  *   and capture loaded buildComments commenters for virtual-scroller posts
  * - Walks Vue3 __vueParentComponent metadata on Feed cards, Comment items, and ProfileHeader
@@ -30,6 +30,21 @@
     "data-wbr-ufriends",
     "data-wbr-ufollowers"
   ];
+
+  const USER_ANCHOR_SELECTOR =
+    'a[href^="/n/"], a[href*="weibo.com/n/"], a[href*="s.weibo.com/n/"], a[usercard], a[href*="/u/"], a[href*="weibo.com/u/"], a[href*="s.weibo.com/u/"]';
+
+  const SEARCH_CARD_SELECTOR = '.card-wrap, [class*="card-wrap"], [class*="Card_wrap"]';
+
+  function isSearchOrigin() {
+    try {
+      const host = String((window.location && window.location.hostname) || "").toLowerCase();
+      if (host) return host === "s.weibo.com";
+      return String(window.location.origin || "") === "https://s.weibo.com";
+    } catch (_) {
+      return false;
+    }
+  }
 
   const NON_PROFILE_FIRST_SEGMENTS = new Set([
     "home",
@@ -195,6 +210,9 @@
 
   function validateSameOriginWeiboUrl(rawUrl) {
     try {
+      // s.weibo.com cannot same-origin fetch weibo.com/ajax/* (browser CORS blocks it
+      // and s.weibo.com/ajax/* returns 404). Only weibo.com main-site tabs may proxy /ajax/*.
+      if (isSearchOrigin()) return "";
       const parsed = new URL(String(rawUrl || ""), window.location.origin);
       if (parsed.origin !== "https://weibo.com") return "";
       if (!parsed.pathname.startsWith("/ajax/") && parsed.pathname !== "/") return "";
@@ -246,7 +264,9 @@
     if (msg.type === "WBR_PAGE_GET_ACCOUNT") {
       syncLoginUidAttr();
       let acc = readConfigAccount();
-      if (!acc.uid && rawFetch) {
+      // s.weibo.com is teapot-sensitive: never issue an extra active request
+      // from passive bridge handlers there; only report local $CONFIG/cookie state.
+      if (!acc.uid && rawFetch && !isSearchOrigin()) {
         try {
           const cfgResp = await rawFetch("https://weibo.com/ajax/config/get_config", {
             method: "GET",
@@ -286,7 +306,7 @@
 
     if (msg.type === "WBR_PAGE_GET_XSRF") {
       let xsrf = readCookieValue("XSRF-TOKEN");
-      if (!xsrf && rawFetch) {
+      if (!xsrf && rawFetch && !isSearchOrigin()) {
         try {
           await rawFetch("https://weibo.com/ajax/config/get_config", {
             method: "GET",
@@ -610,7 +630,8 @@
     "/ajax/profile/info",
     "/ajax/profile/side",
     "/ajax/user/popcard/get",
-    "/ajax/friendships/friends"
+    "/ajax/friendships/friends",
+    "/ajax/search"
   ];
 
   function shouldInspectUrl(url) {
@@ -814,7 +835,7 @@
     if (isStatAnchorHref(href)) return "";
     const mHref =
       href.match(/\/u\/(\d{5,})/) ||
-      href.match(/^(?:https?:)?\/\/weibo\.com\/(\d{5,})(?:[/?#]|$)/) ||
+      href.match(/^(?:https?:)?\/\/(?:s\.)?weibo\.com\/(\d{5,})(?:[/?#]|$)/) ||
       href.match(/^\/(\d{5,})(?:[?#]|$)/);
     if (mHref) return mHref[1];
     const uc = String(a.getAttribute("usercard") || "");
@@ -991,7 +1012,7 @@
       }
     }
 
-    const feeds = document.querySelectorAll('article, [class*="Feed_wrap"]');
+    const feeds = document.querySelectorAll(`article, [class*="Feed_wrap"], ${SEARCH_CARD_SELECTOR}`);
     for (const card of feeds) {
       if (!isNearViewport(card)) continue;
       stampFeedCard(card);
@@ -1008,7 +1029,7 @@
 
     stampUserCardPopovers();
 
-    const anchors = document.querySelectorAll('a[href^="/n/"], a[href*="weibo.com/n/"], a[usercard], a[href*="/u/"]');
+    const anchors = document.querySelectorAll(USER_ANCHOR_SELECTOR);
     for (const a of anchors) {
       if (!isNearViewport(a)) continue;
       syncAnchorEl(a);
@@ -1051,7 +1072,7 @@
     const targetUid = String(user.idstr || user.id || user.uid || "").trim();
     const targetName = String(user.screen_name || user.name || user.screenName || "").trim().toLowerCase();
     if (!/^\d{5,}$/.test(targetUid) && !targetName) return;
-    const anchors = document.querySelectorAll('a[href^="/n/"], a[href*="weibo.com/n/"], a[usercard], a[href*="/u/"]');
+    const anchors = document.querySelectorAll(USER_ANCHOR_SELECTOR);
     for (const a of anchors) {
       const aUid = extractAnchorUid(a) || String(a.getAttribute("data-wbr-uid") || "").trim();
       if (targetUid && aUid && aUid === targetUid) {
@@ -1095,7 +1116,7 @@
     if (rawTarget === lastHoverTarget) return;
     lastHoverTarget = rawTarget;
 
-    let a = rawTarget.closest ? rawTarget.closest('a[href^="/n/"], a[href*="weibo.com/n/"], a[usercard], a[href*="/u/"]') : null;
+    let a = rawTarget.closest ? rawTarget.closest(USER_ANCHOR_SELECTOR) : null;
     if (a && isStatAnchorHref(a.getAttribute("href"))) {
       a = null;
     }
@@ -1108,7 +1129,7 @@
           if (cur.nodeType === 3) {
             if (String(cur.textContent || "").trim()) break;
           } else if (cur.nodeType === 1) {
-            if (cur.matches && cur.matches('a[href^="/n/"], a[href*="weibo.com/n/"], a[usercard], a[href*="/u/"]')) {
+            if (cur.matches && cur.matches(USER_ANCHOR_SELECTOR)) {
               const h = cur.getAttribute("href") || "";
               if (!h.includes("bigFans") && !h.includes("page.star.weibo.com")) {
                 a = cur;
@@ -1135,7 +1156,7 @@
       }
     }
 
-    const card = rawTarget.closest ? rawTarget.closest('article, [class*="Feed_wrap"]') : null;
+    const card = rawTarget.closest ? rawTarget.closest(`article, [class*="Feed_wrap"], ${SEARCH_CARD_SELECTOR}`) : null;
     if (card) {
       stampFeedCard(card);
     }

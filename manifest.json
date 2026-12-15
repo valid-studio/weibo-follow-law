@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "微博关注列表定律",
   "short_name": "关注列表定律",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "homepage_url": "https://github.com/valid-studio/weibo-follow-law",
   "minimum_chrome_version": "111",
   "description": "基于关注列表定律的微博关注倾向参考与降噪工具：辅助提示显著特征倾向账号、支持本地一键屏蔽折叠与黑名单管理，让微博浏览更清净。",
@@ -10,7 +10,8 @@
     "storage"
   ],
   "host_permissions": [
-    "https://weibo.com/*"
+    "https://weibo.com/*",
+    "https://s.weibo.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -34,7 +35,8 @@
   "content_scripts": [
     {
       "matches": [
-        "https://weibo.com/*"
+        "https://weibo.com/*",
+        "https://s.weibo.com/*"
       ],
       "js": [
         "main_bridge_weibo.js"
@@ -44,7 +46,8 @@
     },
     {
       "matches": [
-        "https://weibo.com/*"
+        "https://weibo.com/*",
+        "https://s.weibo.com/*"
       ],
       "css": [
         "content.css"

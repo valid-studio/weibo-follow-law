@@ -115,17 +115,17 @@
       }
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         if (chrome.runtime && chrome.runtime.lastError) {
-          resolve({ ok: false, error: "请先切换到微博网页版标签页" });
+          resolve({ ok: false, error: "请先切换到微博网页版（weibo.com / s.weibo.com）标签页" });
           return;
         }
         const activeTab = Array.isArray(tabs) && tabs[0];
         if (!activeTab || typeof activeTab.id !== "number") {
-          resolve({ ok: false, error: "请先切换到微博网页版标签页" });
+          resolve({ ok: false, error: "请先切换到微博网页版（weibo.com / s.weibo.com）标签页" });
           return;
         }
         chrome.tabs.sendMessage(activeTab.id, { type: "WBR_SCAN_CURRENT_VIEWPORT" }, (resp) => {
           if ((chrome.runtime && chrome.runtime.lastError) || !resp) {
-            resolve({ ok: false, error: "请先切换到微博网页版标签页" });
+            resolve({ ok: false, error: "请先切换到微博网页版（weibo.com / s.weibo.com）标签页" });
             return;
           }
           resolve(resp);
@@ -152,7 +152,17 @@
     const syncAge = Date.now() - (Number(currentState.viewerFollowingSyncedAt) || 0);
     const needDetect = !currentState.account || !currentState.account.uid || syncAge >= 12 * 60 * 60 * 1000;
     if (needDetect && (!currentState.circuitBreaker || !currentState.circuitBreaker.tripped)) {
-      sendMessage({ type: "WBR_DETECT_ACCOUNT" }).then((accResp) => {
+      const activeIsSearch = await new Promise((resolve) => {
+        if (typeof chrome === "undefined" || !chrome.tabs || !chrome.tabs.query) {
+          resolve(false);
+          return;
+        }
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          const url = String((Array.isArray(tabs) && tabs[0] && tabs[0].url) || "");
+          resolve(url.startsWith("https://s.weibo.com/"));
+        });
+      });
+      sendMessage({ type: "WBR_DETECT_ACCOUNT", lowFootprint: activeIsSearch, fromSearchPage: activeIsSearch }).then((accResp) => {
         if (accResp && accResp.ok && accResp.account) {
           renderState({ ...currentState, account: accResp.account });
         }
@@ -189,7 +199,7 @@
             : "当前屏幕内用户均已检测过"
         );
       } else {
-        setStatus((resp && resp.error) || "请先切换到微博网页版标签页");
+        setStatus((resp && resp.error) || "请先切换到微博网页版（weibo.com / s.weibo.com）标签页");
       }
     });
 

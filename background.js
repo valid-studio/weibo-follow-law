@@ -22,12 +22,53 @@ if (typeof importScripts === "function") {
   const INTER_USER_AUTO_JITTER_MS = 150;
   const FAST_CLEAN_PAGES = 5; // 最近 100 位关注 0 命中则快速收敛
   const PAGE_CONCURRENCY = 2; // 2 页微并发步进
+  // Low-footprint mode for s.weibo.com (search page is teapot-sensitive):
+  // single-page serial pagination with a gentle cooldown, no soft-sync storm.
+  const SEARCH_PAGE_CONCURRENCY = 1;
+  const SEARCH_PAGE_COOLDOWN_MS = 500;
+  const SEARCH_PAGE_JITTER_MS = 200;
+  const WEIBO_TAB_URL_PATTERNS = ["https://weibo.com/*", "https://s.weibo.com/*"];
+  const MAIN_SITE_TAB_URL_PATTERNS = ["https://weibo.com/*"];
+
+  function isWeiboProxyUrl(url) {
+    const s = String(url || "");
+    return s.startsWith("https://weibo.com/");
+  }
+
+  function rankWeiboTab(tab) {
+    const url = String((tab && tab.url) || "");
+    if (url.startsWith("https://weibo.com/")) return 0; // main domain first
+    if (url.startsWith("https://s.weibo.com/")) return 1; // search subdomain as fallback
+    return 2;
+  }
+
+  function sortWeiboTabs(tabs, preferredTabId = null) {
+    if (!Array.isArray(tabs)) return [];
+    return tabs
+      .filter((t) => t && t.id && !t.discarded)
+      .slice()
+      .sort((a, b) => {
+        const rankDiff = rankWeiboTab(a) - rankWeiboTab(b);
+        if (rankDiff !== 0) return rankDiff;
+        const aPref = preferredTabId && a.id === preferredTabId ? 2 : 0;
+        const bPref = preferredTabId && b.id === preferredTabId ? 2 : 0;
+        if (bPref !== aPref) return bPref - aPref;
+        const aAct = a.active ? 1 : 0;
+        const bAct = b.active ? 1 : 0;
+        if (bAct !== aAct) return bAct - aAct;
+        const aComp = a.status === "complete" ? 1 : 0;
+        const bComp = b.status === "complete" ? 1 : 0;
+        return bComp - aComp;
+      });
+  }
   const MY_FOLLOWING_CACHE_TTL_MS = 20 * 60 * 1000;
   const VIEWER_FOLLOWING_SYNC_TTL_MS = 12 * 60 * 60 * 1000;
   const FETCH_TIMEOUT_MS = 8500;
   const TAB_PROXY_TIMEOUT_MS = 9000;
   const USER_CHECK_TIMEOUT_MS = 28000;
+  const SEARCH_USER_CHECK_TIMEOUT_MS = 45000;
   const SERIAL_TASK_TIMEOUT_MS = 35000;
+  const SEARCH_SERIAL_TASK_TIMEOUT_MS = 50000;
   const LONG_TASK_TIMEOUT_MS = 90000;
   const SYNC_FOLLOWING_BUDGET_MS = 1500;
 
@@ -232,7 +273,10 @@ if (typeof importScripts === "function") {
       }
     }
 
-    function pageCooldownMs(modeOrBatch = "manual") {
+    function pageCooldownMs(modeOrBatch = "manual", lowFootprint = false) {
+      if (lowFootprint) {
+        return SEARCH_PAGE_COOLDOWN_MS + Math.floor(Math.random() * SEARCH_PAGE_JITTER_MS);
+      }
       const isAutoOrBatch = modeOrBatch === true || modeOrBatch === "auto" || modeOrBatch === "batch";
       const base = isAutoOrBatch ? AUTO_BATCH_COOLDOWN_MS : MANUAL_BATCH_COOLDOWN_MS;
       const jitter = isAutoOrBatch ? AUTO_BATCH_JITTER_MS : MANUAL_BATCH_JITTER_MS;
@@ -286,7 +330,7 @@ if (typeof importScripts === "function") {
       if (tabsApi && tabsApi.query) {
         try {
           const tabs = await tabsApi.query({
-            url: ["https://weibo.com/*"]
+            url: WEIBO_TAB_URL_PATTERNS.slice()
           });
           for (const t of tabs) {
             if (!t || !t.id) continue;
@@ -406,28 +450,31 @@ if (typeof importScripts === "function") {
       );
     }
 
-    async function getSortedWeiboTabs(preferredTabId = null, limit = 2) {
+    async function getSortedWeiboTabs(preferredTabId = null, limit = 2, options = {}) {
       if (!tabsApi || !tabsApi.query) return [];
+      const mainSiteOnly = Boolean(options && options.mainSiteOnly);
       try {
-        const tabs = await tabsApi.query({ url: ["https://weibo.com/*"] });
+        const patterns = mainSiteOnly ? MAIN_SITE_TAB_URL_PATTERNS.slice() : WEIBO_TAB_URL_PATTERNS.slice();
+        const tabs = await tabsApi.query({ url: patterns });
         if (!Array.isArray(tabs) || tabs.length === 0) return [];
-        return tabs
-          .filter((t) => t && t.id && !t.discarded)
-          .slice()
-          .sort((a, b) => {
-            const aPref = preferredTabId && a.id === preferredTabId ? 2 : 0;
-            const bPref = preferredTabId && b.id === preferredTabId ? 2 : 0;
-            if (bPref !== aPref) return bPref - aPref;
-            const aAct = a.active ? 1 : 0;
-            const bAct = b.active ? 1 : 0;
-            if (bAct !== aAct) return bAct - aAct;
-            const aComp = a.status === "complete" ? 1 : 0;
-            const bComp = b.status === "complete" ? 1 : 0;
-            return bComp - aComp;
-          })
-          .slice(0, limit);
+        const filtered = mainSiteOnly
+          ? tabs.filter((t) => t && String(t.url || "").startsWith("https://weibo.com/"))
+          : tabs;
+        if (filtered.length === 0) return [];
+        return sortWeiboTabs(filtered, preferredTabId).slice(0, limit);
       } catch (_) {
         return [];
+      }
+    }
+
+    async function senderIsSearchTab(senderTabId = null) {
+      if (!senderTabId || !tabsApi || !tabsApi.query) return false;
+      try {
+        const tabs = await tabsApi.query({ url: WEIBO_TAB_URL_PATTERNS.slice() });
+        const hit = Array.isArray(tabs) ? tabs.find((t) => t && t.id === senderTabId) : null;
+        return Boolean(hit && String(hit.url || "").startsWith("https://s.weibo.com/"));
+      } catch (_) {
+        return false;
       }
     }
 
@@ -456,9 +503,11 @@ if (typeof importScripts === "function") {
 
     async function fetchViaWeiboTab(url, method, headers, body, preferredTabId = null, timeoutMs = TAB_PROXY_TIMEOUT_MS) {
       if (!tabsApi || !tabsApi.query || !tabsApi.sendMessage) return null;
-      if (!String(url || "").startsWith("https://weibo.com/")) return null;
+      if (!isWeiboProxyUrl(url)) return null;
       try {
-        const sorted = await getSortedWeiboTabs(preferredTabId, 2);
+        // Only proxy /ajax/* through genuine weibo.com main-site tabs;
+        // s.weibo.com is cross-origin to weibo.com/ajax/* and fails CORS.
+        const sorted = await getSortedWeiboTabs(preferredTabId, 2, { mainSiteOnly: true });
         if (sorted.length === 0) return null;
         for (const t of sorted) {
           try {
@@ -524,7 +573,7 @@ if (typeof importScripts === "function") {
 
       let resp = null;
       let viaTab = false;
-      if (!options.disableTabProxy && String(url || "").startsWith("https://weibo.com/")) {
+      if (!options.disableTabProxy && isWeiboProxyUrl(url)) {
         const tabResp = await fetchViaWeiboTab(
           url,
           method,
@@ -540,6 +589,11 @@ if (typeof importScripts === "function") {
       }
 
       if (!resp) {
+        if (options.lowFootprint && tabsApi && !options.disableTabProxy && endpoint.startsWith("/ajax/")) {
+          const err = new Error("请先在浏览器打开一个微博主站标签页（weibo.com）保持登录，再在搜索页查成分");
+          err.isMainSiteTabRequired = true;
+          throw err;
+        }
         if (!headers.Referer) {
           headers.Referer = options.referer || "https://weibo.com/";
         }
@@ -550,7 +604,7 @@ if (typeof importScripts === "function") {
         // In real Chrome runtime, Service Worker fetch to /ajax/* lacks browser Referer and gets 403.
         // Never trip the 10-min global circuit breaker when the request did not go through a weibo.com tab.
         if (resp.status === 403 && !viaTab && tabsApi && endpoint.startsWith("/ajax/")) {
-          throw new Error("请先打开或刷新一下微博网页（weibo.com），再试一次");
+          throw new Error("请先打开或刷新一下微博主站网页（weibo.com），再试一次");
         }
         const reason = "微博接口暂时限制了访问";
         if (!skipBreaker) {
@@ -589,13 +643,14 @@ if (typeof importScripts === "function") {
       return data;
     }
 
-    async function detectAccount(preferredTabId = null) {
+    async function detectAccount(preferredTabId = null, options = {}) {
+      const lowFootprint = Boolean(options && options.lowFootprint);
       if (detectAccountPromise) return detectAccountPromise;
       detectAccountPromise = (async () => {
         let uid = "";
         let screenName = "";
 
-        // 1) Prefer reading from an open weibo.com tab (zero risk, genuine page context)
+        // 1) Prefer reading from an open weibo.com / s.weibo.com tab (zero risk, genuine page context; main domain first)
         if (tabsApi && tabsApi.query && tabsApi.sendMessage) {
           try {
             const sorted = await getSortedWeiboTabs(preferredTabId, 3);
@@ -688,7 +743,9 @@ if (typeof importScripts === "function") {
         };
         const st = await getState();
         await saveState({ ...st, account });
-        syncViewerFollowingSoft(uid, false, preferredTabId).catch(() => {});
+        if (!lowFootprint) {
+          syncViewerFollowingSoft(uid, false, preferredTabId).catch(() => {});
+        }
         return account;
       })();
       try {
@@ -787,14 +844,15 @@ if (typeof importScripts === "function") {
       return softFollowingSyncPromise;
     }
 
-    async function resolveProfile(uid, screenName, preferredTabId = null) {
+    async function resolveProfile(uid, screenName, preferredTabId = null, options = {}) {
       const cleanUid = Engine.normalizeUid(uid);
       const cleanName = Engine.normalizeText(screenName);
+      const lowFootprint = Boolean(options && options.lowFootprint);
       if (cleanUid) {
         try {
           const prof = await guardedFetchJson(
             `https://weibo.com/ajax/user/popcard/get?id=${encodeURIComponent(cleanUid)}`,
-            { preferredTabId }
+            { preferredTabId, lowFootprint }
           );
           const parsed = extractPopcardUser(prof);
           if (parsed) {
@@ -805,7 +863,7 @@ if (typeof importScripts === "function") {
             };
           }
         } catch (err) {
-          if (err && err.isCircuitBreaker) throw err;
+          if (err && (err.isCircuitBreaker || err.isMainSiteTabRequired)) throw err;
         }
         return { idstr: cleanUid, screen_name: cleanName || cleanUid, _fetched: true };
       }
@@ -817,11 +875,11 @@ if (typeof importScripts === "function") {
       try {
         const prof = await guardedFetchJson(
           `https://weibo.com/ajax/user/popcard/get?screen_name=${encodeURIComponent(cleanName)}`,
-          { preferredTabId }
+          { preferredTabId, lowFootprint }
         );
         parsed = extractPopcardUser(prof);
       } catch (err) {
-        if (err && err.isCircuitBreaker) throw err;
+        if (err && (err.isCircuitBreaker || err.isMainSiteTabRequired)) throw err;
         lastErr = err;
       }
       if (!parsed || !parsed.idstr) {
@@ -839,16 +897,20 @@ if (typeof importScripts === "function") {
     async function checkUserFollowingUncached(params = {}) {
       let cancelled = false;
       const preferredTabId = params.senderTabId || null;
+      const lowFootprint = Boolean(params.lowFootprint || params.fromSearchPage);
 
       const runWork = async () => {
         let st = await assertNotTripped();
         if (!st.account || !st.account.uid) {
           try {
-            await detectAccount(preferredTabId);
+            await detectAccount(preferredTabId, { lowFootprint });
             st = await getState();
           } catch (_) {}
         }
+        // Low-footprint (s.weibo.com): skip the viewer-following soft sync burst;
+        // rely on already-stored viewerFollowingUids / page hints instead.
         if (
+          !lowFootprint &&
           st.account &&
           st.account.uid &&
           (!st.viewerFollowingSyncedAt || nowImpl() - st.viewerFollowingSyncedAt >= VIEWER_FOLLOWING_SYNC_TTL_MS)
@@ -926,7 +988,7 @@ if (typeof importScripts === "function") {
         let userObj = null;
         let page1Res = null;
         if (!inputUid) {
-          userObj = await resolveProfile("", inputName, preferredTabId);
+          userObj = await resolveProfile("", inputName, preferredTabId, { lowFootprint });
         } else {
           const hasEnoughHint =
             !fullScan &&
@@ -945,11 +1007,19 @@ if (typeof importScripts === "function") {
               ...(hintFollowers !== undefined ? { followers_count: hintFollowers } : {}),
               _fetched: false
             };
-            page1Res = await guardedFetchJson(page1Url, { preferredTabId });
+            page1Res = await guardedFetchJson(page1Url, { preferredTabId, lowFootprint });
+          } else if (lowFootprint) {
+            // Search page: serial probe only (popcard first, then page 1),
+            // never fire both requests in parallel.
+            userObj = await resolveProfile(inputUid, inputName, preferredTabId, { lowFootprint });
+            const resolvedFriends = parseWeiboCount(userObj && userObj.friends_count, userObj && userObj.friends_count_str);
+            if (resolvedFriends !== 0) {
+              page1Res = await guardedFetchJson(page1Url, { preferredTabId, lowFootprint });
+            }
           } else {
             const [profObj, p1] = await Promise.all([
-              resolveProfile(inputUid, inputName, preferredTabId),
-              guardedFetchJson(page1Url, { preferredTabId })
+              resolveProfile(inputUid, inputName, preferredTabId, { lowFootprint }),
+              guardedFetchJson(page1Url, { preferredTabId, lowFootprint })
             ]);
             userObj = profObj;
             page1Res = p1;
@@ -998,7 +1068,7 @@ if (typeof importScripts === "function") {
           emitUserProgress(0);
           page1Res = await guardedFetchJson(
             `https://weibo.com/ajax/friendships/friends?uid=${encodeURIComponent(uid)}&page=1`,
-            { preferredTabId }
+            { preferredTabId, lowFootprint }
           );
           if (cancelled) throw new Error("查询关注列表超时，请稍后再试");
         }
@@ -1051,6 +1121,8 @@ if (typeof importScripts === "function") {
         let scanMode = isConfirmedExempt ? "exempt_fast" : "full";
 
         // Step C: 2-page micro-concurrency + lossless early stop
+        // (low-footprint / s.weibo.com: strictly 1 page at a time with longer cooldown)
+        const effectiveConcurrency = lowFootprint ? SEARCH_PAGE_CONCURRENCY : PAGE_CONCURRENCY;
         if (
           !isConfirmedExempt &&
           !hiddenFollowing &&
@@ -1058,19 +1130,19 @@ if (typeof importScripts === "function") {
           !(knownTotal > 0 && following.length >= knownTotal) &&
           effectiveMaxPages > 1
         ) {
-          for (let startPage = 2; startPage <= effectiveMaxPages; startPage += PAGE_CONCURRENCY) {
+          for (let startPage = 2; startPage <= effectiveMaxPages; startPage += effectiveConcurrency) {
             if (cancelled) throw new Error("查询关注列表超时，请稍后再试");
-            await sleepImpl(pageCooldownMs(mode));
+            await sleepImpl(pageCooldownMs(mode, lowFootprint));
             if (cancelled) throw new Error("查询关注列表超时，请稍后再试");
             const batchPages = [];
-            for (let p = startPage; p < startPage + PAGE_CONCURRENCY && p <= effectiveMaxPages; p += 1) {
+            for (let p = startPage; p < startPage + effectiveConcurrency && p <= effectiveMaxPages; p += 1) {
               batchPages.push(p);
             }
             const batchResponses = await Promise.all(
               batchPages.map((p) =>
                 guardedFetchJson(
                   `https://weibo.com/ajax/friendships/friends?uid=${encodeURIComponent(uid)}&page=${p}`,
-                  { preferredTabId }
+                  { preferredTabId, lowFootprint }
                 )
               )
             );
@@ -1142,7 +1214,7 @@ if (typeof importScripts === "function") {
       try {
         return await withTimeout(
           runWork(),
-          Number(params.timeoutMs) || USER_CHECK_TIMEOUT_MS,
+          Number(params.timeoutMs) || (lowFootprint ? SEARCH_USER_CHECK_TIMEOUT_MS : USER_CHECK_TIMEOUT_MS),
           "查询关注列表超时，请稍后再试"
         );
       } finally {
@@ -1157,6 +1229,7 @@ if (typeof importScripts === "function") {
       const fullScan = Boolean(params.fullScan);
       const forceDeepScan = Boolean(params.forceDeepScan);
       const simulateVisitor = Boolean(params.simulateVisitor);
+      const lowFootprint = Boolean(params.lowFootprint || params.fromSearchPage);
       const skipCache = Boolean(params.forceRefresh || forceDeepScan || fullScan || simulateVisitor);
 
       if (!skipCache) {
@@ -1168,7 +1241,7 @@ if (typeof importScripts === "function") {
 
       const dedupId = uid ? `u:${uid}` : `n:${Engine.normalizeKey(screenName)}`;
       const inFlightKey = dedupId
-        ? `${dedupId}:${simulateVisitor ? 1 : 0}:${fullScan ? 1 : 0}:${forceDeepScan ? 1 : 0}`
+        ? `${dedupId}:${simulateVisitor ? 1 : 0}:${fullScan ? 1 : 0}:${forceDeepScan ? 1 : 0}:${lowFootprint ? 1 : 0}`
         : "";
       if (inFlightKey && inFlightChecks.has(inFlightKey)) {
         return inFlightChecks.get(inFlightKey);
@@ -1187,10 +1260,12 @@ if (typeof importScripts === "function") {
           fullScan,
           forceDeepScan,
           simulateVisitor,
+          lowFootprint,
+          fromSearchPage: lowFootprint,
           senderTabId: params.senderTabId,
           timeoutMs: params.timeoutMs
         });
-      }, Number(params.timeoutMs) > 0 ? Number(params.timeoutMs) + 2000 : SERIAL_TASK_TIMEOUT_MS);
+      }, Number(params.timeoutMs) > 0 ? Number(params.timeoutMs) + 2000 : (lowFootprint ? SEARCH_SERIAL_TASK_TIMEOUT_MS : SERIAL_TASK_TIMEOUT_MS));
 
       if (inFlightKey) {
         inFlightChecks.set(inFlightKey, taskPromise);
@@ -1714,12 +1789,14 @@ if (typeof importScripts === "function") {
           }
           case "WBR_DETECT_ACCOUNT": {
             const senderTabId = sender && sender.tab && sender.tab.id ? sender.tab.id : msg.senderTabId;
-            const account = await detectAccount(senderTabId || null);
+            const lowFootprint = Boolean(msg.lowFootprint || msg.fromSearchPage || (await senderIsSearchTab(senderTabId || null)));
+            const account = await detectAccount(senderTabId || null, { lowFootprint });
             return { ok: true, account };
           }
           case "WBR_CHECK_USER": {
             const senderTabId = sender && sender.tab && sender.tab.id ? sender.tab.id : msg.senderTabId;
-            const result = await checkUser({ ...msg, senderTabId });
+            const lowFootprint = Boolean(msg.lowFootprint || msg.fromSearchPage || (await senderIsSearchTab(senderTabId || null)));
+            const result = await checkUser({ ...msg, senderTabId, lowFootprint, fromSearchPage: lowFootprint });
             return { ok: true, result };
           }
           case "WBR_UPDATE_BADGE": {
@@ -1831,6 +1908,8 @@ if (typeof importScripts === "function") {
       runBatchScan,
       runCleanupQueue,
       handleMessage,
+      getSortedWeiboTabs,
+      senderIsSearchTab,
       getActiveTaskCount: () => activeTaskCount,
       CLEANUP_MAX_BATCH,
       WRITE_MIN_DELAY_MS
@@ -1874,7 +1953,12 @@ if (typeof importScripts === "function") {
       CircuitBreakerError,
       parseCountValue,
       parseWeiboCount,
-      extractPopcardUser
+      extractPopcardUser,
+      isWeiboProxyUrl,
+      rankWeiboTab,
+      sortWeiboTabs,
+      WEIBO_TAB_URL_PATTERNS,
+      SEARCH_PAGE_CONCURRENCY
     };
   } else {
     root.WBRBackground = {
@@ -1882,7 +1966,12 @@ if (typeof importScripts === "function") {
       CircuitBreakerError,
       parseCountValue,
       parseWeiboCount,
-      extractPopcardUser
+      extractPopcardUser,
+      isWeiboProxyUrl,
+      rankWeiboTab,
+      sortWeiboTabs,
+      WEIBO_TAB_URL_PATTERNS,
+      SEARCH_PAGE_CONCURRENCY
     };
   }
 })(typeof globalThis !== "undefined" ? globalThis : self);
