@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.6.3] - 2026-12-16
+### Domain Compatibility & Same-Origin Proxy
+- **放行 `https://www.weibo.com/*` 主机权限与内容脚本注入**：`manifest.json` 的 `host_permissions` 及两组 `content_scripts.matches` 同步新增 `https://www.weibo.com/*`（权限仍仅 `storage`），修复访问带 `www.` 前缀的微博主站时扩展无法注入、弹窗提示未在微博网页版的问题。
+- **同源 `/ajax/*` 请求重写与主站标签页代理对齐**：
+  - `main_bridge_weibo.js` 新增 `isMainSiteOrigin()` 与 `getSameOriginConfigUrl()`，在 `www.weibo.com` 标签页内自动将 `/ajax/*` 代理请求及 `get_config` 探针重写为当前页 `window.location.origin`（`https://www.weibo.com/ajax/...`），避免跨子域 CORS 拦截；
+  - `background.js` 将 `https://www.weibo.com/*` 纳入 `WEIBO_TAB_URL_PATTERNS`、`MAIN_SITE_TAB_URL_PATTERNS`、`isMainSiteWeiboUrl`、`isWeiboProxyUrl` 与 `rankWeiboTab`（与 `weibo.com` 同级主站优先），既支持在 `www.weibo.com` 独立浏览查询，也支持 `s.weibo.com` 搜索页借已打开的 `www.weibo.com` 标签页代理查询；
+  - `content_weibo.js` 与 `main_bridge_weibo.js` 同步补齐 `www.weibo.com/<uid>` 数字主页链接正则识别，`popup.html` / `popup.js` 更新版本号与支持域名提示文案。
+- **兼容性**：算法核保持 `ALGO_VERSION = "1.6.0"` 与 111 特征不变，本地缓存与配置 100% 兼容。
+
+
 ## [1.6.2] - 2026-12-15
 ### Search Page Support
 - **放行微博搜索子域 `https://s.weibo.com/*`**：`manifest.json` 的主机权限与两组内容脚本匹配同步新增搜索子域（权限仍仅 `storage`）；后台 `/ajax/*` 请求统一通过已打开的 `weibo.com` 主站标签页同源代理（避免搜索页跨域触发 CORS / teapot），若尚未打开主站标签页则直接给出清晰提示，不发起注定失败的跨域或 Service Worker 裸请求。

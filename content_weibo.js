@@ -518,7 +518,7 @@
       }
       const m = s.match(/\/u\/(\d{5,})/);
       if (m) return m[1];
-      const m2 = s.match(/^(?:https?:)?\/\/(?:s\.)?weibo\.com\/(\d{5,})(?:[/?#]|$)/);
+      const m2 = s.match(/^(?:https?:)?\/\/(?:(?:www|s)\.)?weibo\.com\/(\d{5,})(?:[/?#]|$)/);
       if (m2) return m2[1];
       const m3 = s.match(/^\/(\d{5,})(?:[?#]|$)/);
       return m3 ? m3[1] : "";
@@ -547,7 +547,7 @@
       const s = String(href);
       if (s.includes("bigFans") || s.includes("page.star.weibo.com") || s.includes("vip.weibo")) return "";
       const m =
-        s.match(/^(?:https?:)?\/\/(?:s\.)?weibo\.com\/(\d{5,})(?:[?#]|$|\/home(?:[?#\/]|$))/) ||
+        s.match(/^(?:https?:)?\/\/(?:(?:www|s)\.)?weibo\.com\/(\d{5,})(?:[?#]|$|\/home(?:[?#\/]|$))/) ||
         s.match(/^\/(\d{5,})(?:[?#]|$|\/home(?:[?#\/]|$))/);
       return m ? m[1] : "";
     }

@@ -5,7 +5,7 @@
 [![Permissions](https://img.shields.io/badge/Permissions-storage%20only-brightgreen.svg)](#最小权限与隐私承诺)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> 一款 **100% 本地运行、零远程服务器、零 `cookies` 权限** 的 Chrome MV3 扩展：基于「关注列表定律」提供按需式微博成分参考提示与本地一键折叠屏蔽降噪，覆盖微博主站（`https://weibo.com`）与搜索结果页（`https://s.weibo.com`）清爽浏览。
+> 一款 **100% 本地运行、零远程服务器、零 `cookies` 权限** 的 Chrome MV3 扩展：基于「关注列表定律」提供按需式微博成分参考提示与本地一键折叠屏蔽降噪，覆盖微博主站（`https://weibo.com`、`https://www.weibo.com`）与搜索结果页（`https://s.weibo.com`）清爽浏览。
 >
 > **推荐直接从 Chrome 应用商店一键安装**：[**前往 Chrome Web Store 安装「微博关注列表定律」**](https://chromewebstore.google.com/detail/nemndcijehjolmflfidemcckllpgfehm)（支持 Chrome / Edge / Arc / Brave 等 Chromium 浏览器）
 
@@ -20,7 +20,7 @@
 本扩展遵循「**按需克制、本地隐私、绝不误伤**」的原则：
 - **日常零打扰**：默认采用 **手工按需模式**，浏览微博时 **0 自动接口请求**、**0 满屏绿勾**、**0 常驻浮窗**；
 - **想查才查，一触即得**：悬停用户名/转发链 `//@用户:`、打开微博官方悬停个人名片浮卡（UserCard）、或点击扩展弹窗扫描当前屏幕，即可在本地快速查看关注倾向分布；
-- **主站与搜索页全场景覆盖**：主站信息流、转发链、评论区与官方名片浮卡支持按需查成分与本地折叠隐藏；`v1.6.2` 起同步支持微博搜索结果页（`https://s.weibo.com`）纯手工按需查成分（借已打开的 `weibo.com` 主站标签页同源代理查询，保持低足迹防风控）。
+- **主站与搜索页全场景覆盖**：主站信息流、转发链、评论区与官方名片浮卡支持按需查成分与本地折叠隐藏；`v1.6.2` 起同步支持微博搜索结果页（`https://s.weibo.com`）纯手工按需查成分（借已打开的 `weibo.com` / `www.weibo.com` 主站标签页同源代理查询，保持低足迹防风控）。
 
 ---
 
@@ -61,7 +61,7 @@
 | 申请项 | 实际内容 | 说明 |
 | --- | --- | --- |
 | `permissions` | `["storage"]` | **仅申请 `storage` 单一权限**；**彻底移除 `cookies` 权限**，不调用任何 `chrome.cookies` 接口 |
-| `host_permissions` | `https://weibo.com/*`、`https://s.weibo.com/*` | 仅限微博主站与搜索子域两项官方域名；仅在用户主动点击查成分、批量扫描或屏蔽操作时触发主站同源请求（搜索页仅点击「查成分」时才请求） |
+| `host_permissions` | `https://weibo.com/*`、`https://www.weibo.com/*`、`https://s.weibo.com/*` | 仅限微博主站（含 `www.` 子域）与搜索子域三项官方域名；仅在用户主动点击查成分、批量扫描或屏蔽操作时触发主站同源请求（搜索页仅点击「查成分」时才请求） |
 | 接口降痕与低足迹策略（`v1.6.1` / `v1.6.2`） | `/ajax/user/popcard/get` + 被动缓存复用 + 搜索页纯手工按需 | 彻底移除主动 `/ajax/profile/info` 主页信息请求；搜索页关闭自动扫描与悬停自动查，单页串行温和节流，遇 418 立即熔断冷却 |
 | 数据存储 | `chrome.storage.local` + `IndexedDB` | 个人偏好、本地屏蔽列表与 7 天临时查重缓存全部存储在本地浏览器，卸载即彻底清除 |
 | 远程服务器 / SDK | **无** | 零后端服务器、零统计埋点、零广告或追踪脚本 |
@@ -88,7 +88,7 @@
 2. 在 Chrome 浏览器地址栏打开 `chrome://extensions/`。
 3. 开启右上角 **开发者模式（Developer mode）**。
 4. 点击 **加载已解压的扩展程序（Load unpacked）**，直接选择仓库根目录（即包含 `manifest.json` 的目录）。
-5. 打开或刷新 `https://weibo.com`（及 `https://s.weibo.com` 搜索页）即可使用（工具栏图标永久保持零角标，不打扰日常浏览）。
+5. 打开或刷新 `https://weibo.com`、`https://www.weibo.com`（及 `https://s.weibo.com` 搜索页）即可使用（工具栏图标永久保持零角标，不打扰日常浏览）。
 
 ---
 

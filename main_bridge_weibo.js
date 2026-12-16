@@ -1,5 +1,5 @@
 /**
- * MAIN world bridge for Weibo Main Site (weibo.com/*) and Search (s.weibo.com/*)
+ * MAIN world bridge for Weibo Main Site (weibo.com/*, www.weibo.com/*) and Search (s.weibo.com/*)
  * - Passively observes Weibo Pro Next XHR/Fetch API payloads to build screenName <-> uid index
  *   and capture loaded buildComments commenters for virtual-scroller posts
  * - Walks Vue3 __vueParentComponent metadata on Feed cards, Comment items, and ProfileHeader
@@ -44,6 +44,26 @@
     } catch (_) {
       return false;
     }
+  }
+
+  function isMainSiteOrigin() {
+    try {
+      const host = String((window.location && window.location.hostname) || "").toLowerCase();
+      if (host) return host === "weibo.com" || host === "www.weibo.com";
+      const origin = String((window.location && window.location.origin) || "").toLowerCase();
+      return origin === "https://weibo.com" || origin === "https://www.weibo.com";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getSameOriginConfigUrl() {
+    const origin = String((window.location && window.location.origin) || "").toLowerCase();
+    const base =
+      origin === "https://www.weibo.com" || origin === "https://weibo.com"
+        ? origin
+        : "https://weibo.com";
+    return `${base}/ajax/config/get_config`;
   }
 
   const NON_PROFILE_FIRST_SEGMENTS = new Set([
@@ -211,12 +231,18 @@
   function validateSameOriginWeiboUrl(rawUrl) {
     try {
       // s.weibo.com cannot same-origin fetch weibo.com/ajax/* (browser CORS blocks it
-      // and s.weibo.com/ajax/* returns 404). Only weibo.com main-site tabs may proxy /ajax/*.
-      if (isSearchOrigin()) return "";
-      const parsed = new URL(String(rawUrl || ""), window.location.origin);
-      if (parsed.origin !== "https://weibo.com") return "";
+      // and s.weibo.com/ajax/* returns 404). Only weibo.com / www.weibo.com main-site tabs may proxy /ajax/*.
+      if (isSearchOrigin() || !isMainSiteOrigin()) return "";
+      const currentOrigin = String((window.location && window.location.origin) || "").toLowerCase();
+      const baseOrigin =
+        currentOrigin === "https://www.weibo.com" || currentOrigin === "https://weibo.com"
+          ? currentOrigin
+          : "https://weibo.com";
+      const parsed = new URL(String(rawUrl || ""), baseOrigin);
+      if (parsed.origin !== "https://weibo.com" && parsed.origin !== "https://www.weibo.com") return "";
       if (!parsed.pathname.startsWith("/ajax/") && parsed.pathname !== "/") return "";
-      return parsed.toString();
+      // Rewrite to the active tab's exact origin so www.weibo.com tabs issue strict same-origin requests.
+      return new URL(`${parsed.pathname}${parsed.search}${parsed.hash}`, baseOrigin).toString();
     } catch (_) {
       return "";
     }
@@ -266,9 +292,9 @@
       let acc = readConfigAccount();
       // s.weibo.com is teapot-sensitive: never issue an extra active request
       // from passive bridge handlers there; only report local $CONFIG/cookie state.
-      if (!acc.uid && rawFetch && !isSearchOrigin()) {
+      if (!acc.uid && rawFetch && !isSearchOrigin() && isMainSiteOrigin()) {
         try {
-          const cfgResp = await rawFetch("https://weibo.com/ajax/config/get_config", {
+          const cfgResp = await rawFetch(getSameOriginConfigUrl(), {
             method: "GET",
             credentials: "include",
             headers: {
@@ -306,9 +332,9 @@
 
     if (msg.type === "WBR_PAGE_GET_XSRF") {
       let xsrf = readCookieValue("XSRF-TOKEN");
-      if (!xsrf && rawFetch && !isSearchOrigin()) {
+      if (!xsrf && rawFetch && !isSearchOrigin() && isMainSiteOrigin()) {
         try {
-          await rawFetch("https://weibo.com/ajax/config/get_config", {
+          await rawFetch(getSameOriginConfigUrl(), {
             method: "GET",
             credentials: "include",
             headers: {
@@ -383,9 +409,9 @@
         delete headers.Referer;
         delete headers.referer;
         let xsrf = readCookieValue("XSRF-TOKEN");
-        if (!xsrf && !headers["X-XSRF-TOKEN"] && method !== "GET" && method !== "HEAD" && rawFetch) {
+        if (!xsrf && !headers["X-XSRF-TOKEN"] && method !== "GET" && method !== "HEAD" && rawFetch && isMainSiteOrigin()) {
           try {
-            await rawFetch("https://weibo.com/ajax/config/get_config", {
+            await rawFetch(getSameOriginConfigUrl(), {
               method: "GET",
               credentials: "include",
               headers: {
@@ -835,7 +861,7 @@
     if (isStatAnchorHref(href)) return "";
     const mHref =
       href.match(/\/u\/(\d{5,})/) ||
-      href.match(/^(?:https?:)?\/\/(?:s\.)?weibo\.com\/(\d{5,})(?:[/?#]|$)/) ||
+      href.match(/^(?:https?:)?\/\/(?:(?:www|s)\.)?weibo\.com\/(\d{5,})(?:[/?#]|$)/) ||
       href.match(/^\/(\d{5,})(?:[?#]|$)/);
     if (mHref) return mHref[1];
     const uc = String(a.getAttribute("usercard") || "");

@@ -107,6 +107,8 @@
     }
   }
 
+  const NEED_WEIBO_TAB_MSG = "请先切换到微博网页版（weibo.com / www.weibo.com / s.weibo.com）标签页";
+
   function sendScanViewportToActiveTab() {
     return new Promise((resolve) => {
       if (typeof chrome === "undefined" || !chrome.tabs || !chrome.tabs.query || !chrome.tabs.sendMessage) {
@@ -115,17 +117,17 @@
       }
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         if (chrome.runtime && chrome.runtime.lastError) {
-          resolve({ ok: false, error: "请先切换到微博网页版（weibo.com / s.weibo.com）标签页" });
+          resolve({ ok: false, error: NEED_WEIBO_TAB_MSG });
           return;
         }
         const activeTab = Array.isArray(tabs) && tabs[0];
         if (!activeTab || typeof activeTab.id !== "number") {
-          resolve({ ok: false, error: "请先切换到微博网页版（weibo.com / s.weibo.com）标签页" });
+          resolve({ ok: false, error: NEED_WEIBO_TAB_MSG });
           return;
         }
         chrome.tabs.sendMessage(activeTab.id, { type: "WBR_SCAN_CURRENT_VIEWPORT" }, (resp) => {
           if ((chrome.runtime && chrome.runtime.lastError) || !resp) {
-            resolve({ ok: false, error: "请先切换到微博网页版（weibo.com / s.weibo.com）标签页" });
+            resolve({ ok: false, error: NEED_WEIBO_TAB_MSG });
             return;
           }
           resolve(resp);
@@ -199,7 +201,7 @@
             : "当前屏幕内用户均已检测过"
         );
       } else {
-        setStatus((resp && resp.error) || "请先切换到微博网页版（weibo.com / s.weibo.com）标签页");
+        setStatus((resp && resp.error) || NEED_WEIBO_TAB_MSG);
       }
     });
 

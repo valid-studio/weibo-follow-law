@@ -27,17 +27,21 @@ if (typeof importScripts === "function") {
   const SEARCH_PAGE_CONCURRENCY = 1;
   const SEARCH_PAGE_COOLDOWN_MS = 500;
   const SEARCH_PAGE_JITTER_MS = 200;
-  const WEIBO_TAB_URL_PATTERNS = ["https://weibo.com/*", "https://s.weibo.com/*"];
-  const MAIN_SITE_TAB_URL_PATTERNS = ["https://weibo.com/*"];
+  const WEIBO_TAB_URL_PATTERNS = ["https://weibo.com/*", "https://www.weibo.com/*", "https://s.weibo.com/*"];
+  const MAIN_SITE_TAB_URL_PATTERNS = ["https://weibo.com/*", "https://www.weibo.com/*"];
+
+  function isMainSiteWeiboUrl(url) {
+    const s = String(url || "");
+    return s.startsWith("https://weibo.com/") || s.startsWith("https://www.weibo.com/");
+  }
 
   function isWeiboProxyUrl(url) {
-    const s = String(url || "");
-    return s.startsWith("https://weibo.com/");
+    return isMainSiteWeiboUrl(url);
   }
 
   function rankWeiboTab(tab) {
     const url = String((tab && tab.url) || "");
-    if (url.startsWith("https://weibo.com/")) return 0; // main domain first
+    if (isMainSiteWeiboUrl(url)) return 0; // main domain (weibo.com / www.weibo.com) first
     if (url.startsWith("https://s.weibo.com/")) return 1; // search subdomain as fallback
     return 2;
   }
@@ -458,7 +462,7 @@ if (typeof importScripts === "function") {
         const tabs = await tabsApi.query({ url: patterns });
         if (!Array.isArray(tabs) || tabs.length === 0) return [];
         const filtered = mainSiteOnly
-          ? tabs.filter((t) => t && String(t.url || "").startsWith("https://weibo.com/"))
+          ? tabs.filter((t) => t && isMainSiteWeiboUrl(t.url))
           : tabs;
         if (filtered.length === 0) return [];
         return sortWeiboTabs(filtered, preferredTabId).slice(0, limit);
@@ -1954,10 +1958,12 @@ if (typeof importScripts === "function") {
       parseCountValue,
       parseWeiboCount,
       extractPopcardUser,
+      isMainSiteWeiboUrl,
       isWeiboProxyUrl,
       rankWeiboTab,
       sortWeiboTabs,
       WEIBO_TAB_URL_PATTERNS,
+      MAIN_SITE_TAB_URL_PATTERNS,
       SEARCH_PAGE_CONCURRENCY
     };
   } else {
@@ -1967,10 +1973,12 @@ if (typeof importScripts === "function") {
       parseCountValue,
       parseWeiboCount,
       extractPopcardUser,
+      isMainSiteWeiboUrl,
       isWeiboProxyUrl,
       rankWeiboTab,
       sortWeiboTabs,
       WEIBO_TAB_URL_PATTERNS,
+      MAIN_SITE_TAB_URL_PATTERNS,
       SEARCH_PAGE_CONCURRENCY
     };
   }
