@@ -308,7 +308,10 @@ if (typeof importScripts === "function") {
       const raw = (res && res[STORAGE_KEY]) || {};
       const st = Engine.normalizeState(raw, now);
       memoryState = st;
-      if (raw.circuitBreaker && raw.circuitBreaker.tripped && (!st.circuitBreaker || !st.circuitBreaker.tripped)) {
+      if (
+        (raw.circuitBreaker && raw.circuitBreaker.tripped && (!st.circuitBreaker || !st.circuitBreaker.tripped)) ||
+        (Object.keys(raw).length > 0 && Number(raw.scanDepthVersion) !== st.scanDepthVersion)
+      ) {
         await storageApi.set({ [STORAGE_KEY]: st });
       }
       return st;
@@ -963,7 +966,7 @@ if (typeof importScripts === "function") {
           return { ...fastEvaluated, fromCache: false };
         }
 
-        const maxPages = fullScan ? 10 : Math.min(10, Math.max(1, Number(params.maxPages || st.followScanMaxPages) || 9));
+        const maxPages = fullScan ? 10 : Math.min(10, Math.max(1, Number(params.maxPages || st.followScanMaxPages) || 10));
         let emitMaxPages = maxPages;
         let resolvedUid = inputUid;
         let resolvedName = inputName;

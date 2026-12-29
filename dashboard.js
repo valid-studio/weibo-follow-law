@@ -281,7 +281,7 @@
       if (Array.from(scanSel.options).some((opt) => opt.value === v)) {
         scanSel.value = v;
       } else {
-        scanSel.value = "9";
+        scanSel.value = "10";
       }
     }
     document.getElementById("wbr-cfg-cache-days").value = String(state.cacheTtlDays);
@@ -778,7 +778,7 @@
         ...state,
         warnThreshold: Number(document.getElementById("wbr-cfg-warn").value) || 2.85,
         highThreshold: Number(document.getElementById("wbr-cfg-high").value) || 4.5,
-        followScanMaxPages: Number(document.getElementById("wbr-cfg-scan-pages").value) || 9,
+        followScanMaxPages: Number(document.getElementById("wbr-cfg-scan-pages").value) || 10,
         cacheTtlDays: Number(document.getElementById("wbr-cfg-cache-days").value) || 7
       });
       await saveState(next);

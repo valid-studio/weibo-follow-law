@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.4] - 2026-12-29
+### Scan Depth & Migration
+- **全模式默认拉满 10 页（微博接口上限，约前 200 位关注）**：`shared/radar_engine.js` 中的 `SENSITIVITY_PRESETS`（`loose` / `standard` / `strict`）及 `defaultState().followScanMaxPages` 统一设为 `10`；同步更新 `background.js`、`dashboard.js` 的默认回退值及 `dashboard.html` 高级设置下拉文案（明确标注 10 页为默认与接口上限）。
+- **老用户设置平滑迁移**：新增 `SCAN_DEPTH_VERSION = 2`，`normalizeState()` 在老版本状态（未携带 `scanDepthVersion >= 2`）下自动将旧默认 `7` 页 / `9` 页平滑升级至 `10` 页，并由 `background.js` 在首次 `getState()` 时持久化回写；老用户自定义页数（如 5/6/8 页）以及升级后在高级设置中的手动调整均完整保留。
+- **兼容性**：保持 `ALGO_VERSION = "1.6.0"`、111 特征红/黄/灰三层架构、高分用户 `fast_high` 提前收敛及既有本地 IndexedDB 缓存 100% 兼容。
+
+
 ## [1.6.3] - 2026-12-16
 ### Domain Compatibility & Same-Origin Proxy
 - **放行 `https://www.weibo.com/*` 主机权限与内容脚本注入**：`manifest.json` 的 `host_permissions` 及两组 `content_scripts.matches` 同步新增 `https://www.weibo.com/*`（权限仍仅 `storage`），修复访问带 `www.` 前缀的微博主站时扩展无法注入、弹窗提示未在微博网页版的问题。

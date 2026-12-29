@@ -25,6 +25,7 @@
   const COMPATIBLE_ALGO_VERSIONS = new Set(["1.6.0"]);
   const MODEL_SCHEMA_VERSION = 4;
   const UX_MODE_VERSION = 2;
+  const SCAN_DEPTH_VERSION = 2;
 
   const CATEGORY_META = {
     hard_politics: { id: "hard_politics", label: "国内时政与舆论", shortLabel: "国内时政", color: "#dc2626" },
@@ -97,7 +98,7 @@
       desc: "极低打扰，仅提示高纯度多圈层共现",
       warnThreshold: 3.25,
       highThreshold: 5.0,
-      followScanMaxPages: 7
+      followScanMaxPages: 10
     },
     standard: {
       id: "standard",
@@ -105,12 +106,12 @@
       desc: "推荐平衡（1,057 样本红黄灰三层最优分界）",
       warnThreshold: 2.85,
       highThreshold: 4.5,
-      followScanMaxPages: 9
+      followScanMaxPages: 10
     },
     strict: {
       id: "strict",
       label: "严格",
-      desc: "广域高敏排查（拉满 200 关注上限）",
+      desc: "广域高敏排查（低阈值更灵敏）",
       warnThreshold: 2.5,
       highThreshold: 4.0,
       followScanMaxPages: 10
@@ -320,6 +321,7 @@
     return {
       modelSchemaVersion: MODEL_SCHEMA_VERSION,
       uxModeVersion: UX_MODE_VERSION,
+      scanDepthVersion: SCAN_DEPTH_VERSION,
       enabled: true,
       enableMainSite: true,
       autoScanViewport: false,
@@ -334,7 +336,7 @@
       warnThreshold: 2.85,
       highThreshold: 4.5,
       cacheTtlDays: 7,
-      followScanMaxPages: 9,
+      followScanMaxPages: 10,
       enabledCategories: {
         hard_politics: true,
         geopolitics: true,
@@ -454,6 +456,8 @@
 
     const isLegacyUxMode = !(Number(src.uxModeVersion) >= UX_MODE_VERSION);
     base.uxModeVersion = UX_MODE_VERSION;
+    const isLegacyScanDepth = !(Number(src.scanDepthVersion) >= SCAN_DEPTH_VERSION);
+    base.scanDepthVersion = SCAN_DEPTH_VERSION;
     base.enabled = src.enabled !== false;
     base.enableMainSite = src.enableMainSite !== false;
     base.autoScanViewport = isLegacyUxMode ? false : Boolean(src.autoScanViewport);
@@ -484,7 +488,7 @@
 
     base.followScanMaxPages = Number.isFinite(rawScanPages) && rawScanPages >= 1
       ? Math.min(10, Math.floor(rawScanPages))
-      : 9;
+      : 10;
 
     if (src.enabledCategories && typeof src.enabledCategories === "object") {
       base.enabledCategories = migrateEnabledCategories(src.enabledCategories);
@@ -551,6 +555,12 @@
       );
     }
     base.modelSchemaVersion = MODEL_SCHEMA_VERSION;
+    if (
+      isLegacyScanDepth &&
+      (src.followScanMaxPages === undefined || rawScanPages === 7 || rawScanPages === 9)
+    ) {
+      base.followScanMaxPages = 10;
+    }
 
     if (Array.isArray(src.mutedUsers)) {
       const byKey = new Map();
@@ -1352,6 +1362,7 @@
     ALGO_VERSION,
     COMPATIBLE_ALGO_VERSIONS,
     MODEL_SCHEMA_VERSION,
+    SCAN_DEPTH_VERSION,
     CATEGORY_META,
     LEGACY_CATEGORY_MAP,
     CUSTOM_FEATURE_FALLBACK_MAP,
